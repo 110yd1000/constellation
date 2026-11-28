@@ -1,6 +1,6 @@
 # Media LAN captive portal
 
-FastAPI service for LXC 103 (10.20.0.31). It serves the login, guest and sign-up pages,
+FastAPI service for LXC 103 (10.20.0.31 in the design; set `PORTAL_ADDRESS`). It serves the login, guest and sign-up pages,
 decides every Wi-Fi login for FreeRADIUS, records usage from the router, and gives the
 administrator pages to approve sign-ups, manage users and disconnect sessions.
 The router keeps no user data; the portal and LLDAP hold all of it.
@@ -14,9 +14,11 @@ Then, in this order:
 
 1. Set `LDAP_BIND_PASSWORD`, copy the CA file to `/etc/portal/ca.crt`, start the service, check `/healthz`.
 2. Follow `deploy/lldap-portal-account.md`.
-3. On LXC 102 run `SKIP_RESTART=1 RADIUS_PORTAL_PASSWORD=... bash deploy/freeradius-switch.sh`
-   (checks only), then run it again without `SKIP_RESTART` to apply.
-4. Apply `deploy/mikrotik-hotspot.rsc` on the router and upload `hotspot-login.html`.
+3. On LXC 102 run the `freeradius-switch.sh` command that `install.sh` printed, first with
+   `SKIP_RESTART=1` in front (checks only), then again without it to apply.
+4. Apply `/etc/portal/generated/mikrotik-hotspot.rsc` on the router, upload
+   `/etc/portal/generated/hotspot-login.html` as `hotspot/login.html`, and add
+   `/etc/portal/generated/Caddyfile-portal.snippet` to Caddy.
 5. Test: one guest login, one sign-up and approval, one admin disconnect, then the offline test.
 
 ## What is in the package
@@ -29,20 +31,33 @@ Then, in this order:
 | `app/routeros.py` | Optional router REST call to disconnect a session |
 | `app/db.py`, `security.py`, `config.py` | SQLite schema, validation and limits, settings |
 | `app/templates/` | The pages (no external files, so they work before login) |
-| `deploy/install.sh` | Installs the app, creates the settings file with new secrets |
-| `deploy/portal.env.example` | Every setting, with the defaults from the design |
+| `deploy/install.sh` | Installs the app, creates the settings file with new secrets, runs `render.sh` |
+| `deploy/render.sh` | Fills the router and Caddy templates from `portal.env` into `/etc/portal/generated/` |
+| `deploy/portal.env.example` | Every setting, with the values from the design. The only place to set addresses |
 | `deploy/portal.service` | systemd unit (listens on port 80) |
 | `deploy/freeradius-switch.sh` | Switches FreeRADIUS from test users to the portal |
 | `deploy/freeradius-rest`, `freeradius-site-media` | FreeRADIUS module and site used by that script |
-| `deploy/Caddyfile-portal.snippet` | HTTPS for the admin pages in Caddy |
-| `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
+| `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy |
+| `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 28 tests, no network needed |
+| `tests/` | 41 tests, no network needed |
+
+## Addresses
+
+Every address is set once, in `/etc/portal/portal.env`. `RADIUS_CLIENT_IP`, `ADMIN_NETS` and
+`TRUSTED_PROXIES` have no built-in defaults: the portal refuses to start without them, so it
+never trusts a machine by accident on a different network. The router redirect page, the router
+script and the Caddy snippet are templates; `install.sh` (or `bash deploy/render.sh` after a change)
+writes copies with your addresses to `/etc/portal/generated/`.
+
+The router sends phones to the portal by IP address on purpose: before login, a phone may use
+its own encrypted DNS and fail to resolve local names, while an IP always works and is easy to
+allow in the walled garden.
 
 ## Admin access
 
 Admin pages open only at **https://portal.media.lan/admin** (through Caddy). Requests sent
-straight to `http://10.20.0.31/admin` are refused, and the admin session cookie is sent
+straight to the portal address (`http://<PORTAL_ADDRESS>/admin`) are refused, and the admin session cookie is sent
 only over HTTPS (`ADMIN_VIA_PROXY=1`, `COOKIE_SECURE=1` in `portal.env`).
 
 Deleting a user or changing their internet access disconnects their live Wi-Fi sessions

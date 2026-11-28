@@ -1,8 +1,9 @@
+# Template: install.sh writes the filled-in copy to /etc/portal/generated/mikrotik-hotspot.rsc
 # MikroTik ltAP LTE6 (RouterOS 7): Hotspot settings the portal needs. Review the variables, then paste
 # into the terminal (or /import). Names of your existing hotspot objects may differ: check with
 #   /ip hotspot print ; /ip hotspot profile print
-:local portal "10.20.0.31"
-:local radius "10.20.0.21"
+:local portal "@PORTAL_ADDRESS@"
+:local radius "@RADIUS_CLIENT_IP@"
 :local secret "CHANGE-ME-same-as-clients.conf-in-LXC-102"
 :local hsprofile "hsprof1"
 :local sharedMember 4
@@ -30,5 +31,5 @@ add name=admin    shared-users=$sharedMember
 /ip service set www-ssl disabled=no
 # ROUTER_URL=https://10.20.0.1 (use the router's LAN address)
 
-# 5. Upload deploy/hotspot-login.html to the router as hotspot/login.html (Files menu, or ftp/scp).
+# 5. Upload the generated hotspot-login.html to the router as hotspot/login.html (Files menu, or ftp/scp).
 #    It sends unauthenticated clients to the portal with their MAC address.
