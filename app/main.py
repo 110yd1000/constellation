@@ -113,7 +113,14 @@ def issue_token(username: str, tier: str, mac: str) -> str:
 
 
 def handoff(request: Request, username: str, token: str, tier: str):
-    landing = S.landing_guest if tier == "guest" else S.landing_member
+    landing = S.landing_guest
+    if tier != "guest":
+        ticket = sec.new_token()
+        now = db.now()
+        with db.conn() as c:
+            c.execute("INSERT INTO member_tickets(token_hash, username, created_at, expires_at) VALUES(?,?,?,?)",
+                      (sec.hash_token(ticket), username, now, now + 90))
+        landing = S.member_portal_url.rstrip("/") + "/member/claim?ticket=" + quote(ticket)
     return render(request, "handoff.html", action=config.S.hotspot_login_url,
                   username=username, token=token, landing=landing)
 
@@ -377,6 +384,104 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
             (sid, user, mac, ip, tier["tier"] if tier else "", t, t if status == "Stop" else None,
              bin_, bout, t))
     return {}
+
+
+
+# ---- member dashboard ------------------------------------------------------------------
+
+def _member_user(request: Request, csrf=None):
+    """Validate the HTTPS portal session and re-check current LLDAP membership."""
+    peer = request.client.host if request.client else ""
+    if config.S.admin_via_proxy and peer not in config.S.trusted_proxies:
+        return None, None, notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
+    username = request.session.get("member")
+    if not username:
+        return None, None, RedirectResponse("/", status_code=303)
+    if csrf is not None and not sec.eq(csrf, request.session.get("member_csrf", "")):
+        return None, None, notice(request, "Page expired", "Reload the page and try again.", 403)
+    try:
+        groups = directory.groups_of(username)
+    except directory.DirectoryError:
+        return None, None, notice(request, "Account service unavailable", "Please try again shortly.", 503)
+    if not ({"media_members", "media_admin"} & groups):
+        request.session.clear()
+        return None, None, notice(request, "Access withdrawn", "This account no longer has member access.", 403)
+    return username, groups, None
+
+
+@app.get("/member/claim")
+def member_claim(request: Request, ticket: str = ""):
+    if not ticket or len(ticket) > 128:
+        return notice(request, "Invalid sign-in", "Return to the Wi-Fi login page and sign in again.", 400)
+    hashed = sec.hash_token(ticket)
+    with db.conn() as c:
+        row = c.execute("SELECT username FROM member_tickets WHERE token_hash=? AND expires_at>=?",
+                        (hashed, db.now())).fetchone()
+    if not row:
+        return notice(request, "Sign-in expired", "Return to the Wi-Fi login page and sign in again.", 401)
+    try:
+        groups = directory.groups_of(row["username"])
+    except directory.DirectoryError:
+        return notice(request, "Account service unavailable", "Please try again shortly.", 503)
+    if not ({"media_members", "media_admin"} & groups):
+        return notice(request, "Access withdrawn", "This account no longer has member access.", 403)
+    with db.conn() as c:
+        claimed = c.execute("DELETE FROM member_tickets WHERE token_hash=? AND expires_at>=? RETURNING username",
+                            (hashed, db.now())).fetchone()
+    if not claimed:
+        return notice(request, "Sign-in already used", "Return to the Wi-Fi login page and sign in again.", 401)
+    request.session.clear()
+    request.session.update({"member": claimed["username"], "member_csrf": secrets.token_urlsafe(24)})
+    return RedirectResponse("/member", status_code=303)
+
+
+@app.get("/member", response_class=HTMLResponse)
+def member_dashboard(request: Request):
+    username, groups, resp = _member_user(request)
+    if resp:
+        return resp
+    with db.conn() as c:
+        sessions = c.execute(
+            "SELECT mac, ip, tier, start_at, updated_at, bytes_in, bytes_out FROM sessions "
+            "WHERE username=? AND stop_at IS NULL AND updated_at>? ORDER BY updated_at DESC",
+            (username, db.now() - 7200)).fetchall()
+    services_list = [
+        ("Jellyfin", S.jellyfin_url), ("Immich", S.immich_url),
+        ("Navidrome", S.navidrome_url), ("Nextcloud", S.nextcloud_url),
+        ("Kavita", S.kavita_url),
+    ]
+    available = [{"name": name, "url": url} for name, url in services_list if url]
+    return render(request, "member_dashboard.html", username=username, groups=groups,
+                  csrf=request.session["member_csrf"], sessions=sessions, services=available)
+
+
+@app.post("/member/sessions/disconnect")
+def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form("")):
+    username, groups, resp = _member_user(request, csrf)
+    if resp:
+        return resp
+    mac = sec.norm_mac(mac)
+    if not mac:
+        return notice(request, "Invalid device", "The device address is invalid.", 400)
+    with db.conn() as c:
+        own = c.execute("SELECT 1 FROM sessions WHERE username=? AND mac=? AND stop_at IS NULL "
+                        "AND updated_at>?", (username, mac, db.now() - 7200)).fetchone()
+    if not own:
+        return notice(request, "Device not found", "That device has no current session on your account.", 404)
+    try:
+        removed = routeros.kick(username, mac)
+        msg = f"Disconnected {removed} device session(s)." if removed else "The router no longer shows that device as connected."
+    except routeros.RouterError as e:
+        msg = f"Could not disconnect the device: {e}"
+    return RedirectResponse("/member?msg=" + quote(msg), status_code=303)
+
+
+@app.post("/member/logout")
+def member_logout(request: Request, csrf: str = Form("")):
+    if not sec.eq(csrf, request.session.get("member_csrf", "")):
+        return notice(request, "Page expired", "Reload the page and try again.", 403)
+    request.session.clear()
+    return RedirectResponse("/", status_code=303)
 
 
 # ---- admin pages -----------------------------------------------------------------------

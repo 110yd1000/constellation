@@ -33,6 +33,11 @@ class Settings:
     # router and landing pages
     hotspot_login_url: str = "http://10.20.1.1/login"
     landing_member: str = "https://test.media.lan"
+    member_portal_url: str = "https://portal.media.lan"
+    jellyfin_url: str = ""
+    immich_url: str = ""
+    nextcloud_url: str = ""
+    kavita_url: str = ""
     landing_guest: str = "https://guest.media.lan"
     ca_file: str = "/etc/portal/ca.crt"
     admin_nets: list = field(default_factory=list)  # required: ADMIN_NETS
@@ -78,6 +83,11 @@ def load() -> Settings:
         radius_ip=_env("RADIUS_CLIENT_IP"),
         hotspot_login_url=_env("HOTSPOT_LOGIN_URL", d.hotspot_login_url),
         landing_member=_env("LANDING_MEMBER", d.landing_member),
+        member_portal_url=_env("MEMBER_PORTAL_URL", d.member_portal_url).rstrip("/"),
+        jellyfin_url=_env("JELLYFIN_URL").rstrip("/"),
+        immich_url=_env("IMMICH_URL").rstrip("/"),
+        nextcloud_url=_env("NEXTCLOUD_URL").rstrip("/"),
+        kavita_url=_env("KAVITA_URL").rstrip("/"),
         landing_guest=_env("LANDING_GUEST", d.landing_guest),
         ca_file=_env("CA_FILE", d.ca_file),
         admin_nets=[ipaddress.ip_network(n, strict=False) for n in _list("ADMIN_NETS")],

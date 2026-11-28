@@ -41,6 +41,13 @@ CREATE TABLE IF NOT EXISTS login_tokens(
   used_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS login_tokens_user ON login_tokens(username, used_at);
+CREATE TABLE IF NOT EXISTS member_tickets(
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS member_tickets_expiry ON member_tickets(expires_at);
 CREATE TABLE IF NOT EXISTS sessions(
   acct_session_id TEXT PRIMARY KEY,
   username TEXT NOT NULL,

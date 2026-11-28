@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Member home · Media LAN{% endblock %}
+{% block cls %}wide{% endblock %}
+{% block body %}
+<header>
+  <p class="mut">MEDIA LAN · MEMBER PORTAL</p>
+  <h1>Welcome, {{ username }}</h1>
+  <p class="mut">Your Wi-Fi membership is active. Services below are links only; each service continues to manage its own sign-in.</p>
+  <form method="post" action="/member/logout" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="alt sm" type="submit">Sign out</button>
+  </form>
+</header>
+{% if request.query_params.get("msg") %}<p class="ok">{{ request.query_params.get("msg") }}</p>{% endif %}
+<section class="card"><h2>Your services</h2>
+{% if services %}<div class="service-grid">{% for service in services %}
+<article class="service"><h3>{{ service.name }}</h3><a href="{{ service.url }}" target="_blank" rel="noopener noreferrer">Open {{ service.name }}</a></article>
+{% endfor %}</div>{% else %}<p class="mut">No services have been published yet. Ask the administrator to configure service URLs.</p>{% endif %}
+</section>
+<section class="card"><h2>Connected devices</h2>
+{% if sessions %}<table><thead><tr><th>Device</th><th>IP address</th><th>Connected since</th><th>Usage</th><th></th></tr></thead><tbody>
+{% for session in sessions %}<tr><td>{{ session.mac or "Unknown" }}</td><td>{{ session.ip or "—" }}</td><td>{{ session.start_at|ftime }}</td>
+<td>↓ {{ session.bytes_in|fbytes }} / ↑ {{ session.bytes_out|fbytes }}</td>
+<td><form method="post" action="/member/sessions/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="mac" value="{{ session.mac }}"><button class="bad sm" type="submit">Disconnect</button></form></td></tr>{% endfor %}
+</tbody></table>{% else %}<p class="mut">No active device sessions are currently recorded.</p>{% endif %}
+<p class="mut">Session information is supplied by Wi-Fi accounting. Device disconnection requires the router integration to be configured.</p>
+</section>
+<section class="card"><h2>Account and support</h2><p>Membership and service eligibility are checked against the central directory. If your access is incorrect, contact the network administrator.</p><p><a href="/ca">Download the network certificate</a></p></section>
+{% endblock %}

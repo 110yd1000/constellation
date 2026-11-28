@@ -25,7 +25,7 @@ def client(monkeypatch):
         c.test_ip = "10.20.1.50"
         db.init()
         with db.conn() as conn:
-            for t in ("signups", "guest_vouchers", "login_tokens", "sessions", "audit_log"):
+            for t in ("signups", "guest_vouchers", "login_tokens", "member_tickets", "sessions", "audit_log"):
                 conn.execute(f"DELETE FROM {t}")
         main.sec.LIMITER.hits.clear()
         yield c
@@ -485,3 +485,51 @@ def test_kick_without_mac_removes_every_device(monkeypatch):
                                                        "/rest/ip/hotspot/active/*2"]
     calls.clear()
     assert routeros.kick("bob", "aabbccddee02") == 1 and calls == ["/rest/ip/hotspot/active/*2"]
+
+
+def test_member_handoff_claims_one_use_ticket_and_shows_configured_services(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"member1": "member-password"})
+    st["groups"]["member1"] = ["media_members"]
+    monkeypatch.setattr(config.S, "jellyfin_url", "https://jellyfin.media.lan")
+    monkeypatch.setattr(config.S, "immich_url", "")
+    r = client.post("/login", data={"username": "member1", "password": "member-password", "mac": MAC})
+    assert r.status_code == 200
+    dst = re.search(r'name="dst" value="([^"]+)"', r.text).group(1)
+    assert "/member/claim?ticket=" in dst
+    ticket = dst.split("ticket=", 1)[1]
+    page = client.get("/member/claim", params={"ticket": ticket})
+    assert page.status_code == 200 and "Welcome, member1" in page.text
+    assert "https://jellyfin.media.lan" in page.text
+    assert "Immich" not in page.text
+    replay = client.get("/member/claim", params={"ticket": ticket})
+    assert replay.status_code == 401
+
+
+def test_member_dashboard_rechecks_directory_and_can_disconnect_own_device(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"member1": "member-password"})
+    st["groups"]["member1"] = ["media_members"]
+    r = client.post("/login", data={"username": "member1", "password": "member-password", "mac": MAC})
+    dst = re.search(r'name="dst" value="([^"]+)"', r.text).group(1)
+    ticket = dst.split("ticket=", 1)[1]
+    assert client.get("/member/claim", params={"ticket": ticket}).status_code == 200
+    normalized = MAC.replace(":", "").lower()
+    with db.conn() as c:
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at) "
+                  "VALUES('member-session','member1',?,'10.20.1.50','member',?,?)",
+                  (normalized, db.now(), db.now()))
+    kicked = []
+    monkeypatch.setattr(routeros, "kick", lambda u, mac="": kicked.append((u, mac)) or 1)
+    page = client.get("/member")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = client.post("/member/sessions/disconnect",
+                    data={"csrf": csrf, "mac": normalized}, follow_redirects=False)
+    assert r.status_code == 303 and kicked == [("member1", normalized)]
+    st["groups"]["member1"] = []
+    assert client.get("/member").status_code == 403
+
+
+def test_guest_handoff_does_not_create_member_ticket(client):
+    r = client.post("/guest", data={"mac": MAC})
+    assert r.status_code == 200 and "guest.media.lan" in r.text
+    with db.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM member_tickets").fetchone()[0] == 0

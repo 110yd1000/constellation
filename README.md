@@ -3,7 +3,7 @@
 FastAPI service for LXC 103 (10.20.0.31 in the design; set `PORTAL_ADDRESS`). It serves the login, guest and sign-up pages,
 decides every Wi-Fi login for FreeRADIUS, records usage from the router, and gives the
 administrator pages to approve sign-ups, manage users and disconnect sessions.
-The router keeps no user data; the portal and LLDAP hold all of it.
+The router keeps no user data; the portal and LLDAP hold all of it. The member portal provides a service catalogue and per-device session controls.
 
 ## Install (inside LXC 103, as root)
 
@@ -30,7 +30,7 @@ Then, in this order:
 | `app/services.py` | Staged approval of sign-ups, hourly clean-up |
 | `app/routeros.py` | Optional router REST call to disconnect a session |
 | `app/db.py`, `security.py`, `config.py` | SQLite schema, validation and limits, settings |
-| `app/templates/` | The pages (no external files, so they work before login) |
+| `app/templates/` | Login, admin and member pages (no external files) |
 | `deploy/install.sh` | Installs the app, creates the settings file with new secrets, runs `render.sh` |
 | `deploy/render.sh` | Fills the router and Caddy templates from `portal.env` into `/etc/portal/generated/` |
 | `deploy/portal.env.example` | Every setting, with the values from the design. The only place to set addresses |
@@ -40,7 +40,7 @@ Then, in this order:
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 41 tests, no network needed |
+| `tests/` | 44 tests, no network needed |
 
 ## Addresses
 
@@ -67,3 +67,12 @@ once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at th
 
     python3 -m venv venv && venv/bin/pip install -r requirements-dev.txt
     PORTAL_TESTING=1 venv/bin/python -m pytest -q
+
+
+## Member portal (Phase 5)
+
+After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests continue to use the separate guest landing page.
+
+Set `MEMBER_PORTAL_URL=https://portal.media.lan` in `/etc/portal/portal.env`. Optional `JELLYFIN_URL`, `IMMICH_URL`, `NAVIDROME_URL`, `NEXTCLOUD_URL` and `KAVITA_URL` values publish those links on the member page; blank values stay hidden. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
+
+The dashboard lists live RADIUS-accounted sessions and can request a disconnect for a member's own device through the existing RouterOS integration. This requires `ROUTER_URL` and `ROUTER_PASS` to be configured. Session counters and disconnect state depend on timely RADIUS accounting from the router.
