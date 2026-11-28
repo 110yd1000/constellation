@@ -46,6 +46,10 @@ if [ ! -f "$ENVFILE" ]; then
     echo "Created $ENVFILE with new secrets."
 else
     echo "Kept your existing $ENVFILE."
+    if ! grep -qE '^[[:space:]]*PORTAL_ADDRESS=' "$ENVFILE"; then  # settings file from before render.sh
+        printf '\n# This machine'"'"'s LAN address (fills in the router and Caddy files)\nPORTAL_ADDRESS=10.20.0.31\n' >> "$ENVFILE"
+        echo "Added PORTAL_ADDRESS=10.20.0.31 to $ENVFILE. Change it if this machine has another address."
+    fi
 fi
 
 if [ -z "${SKIP_USER:-}" ]; then
@@ -55,6 +59,11 @@ if [ -z "${SKIP_USER:-}" ]; then
 fi
 chmod 750 "$ETC" "$VAR"
 chmod 640 "$ENVFILE"
+
+FROM_INSTALL=1 bash "$SRC/deploy/render.sh" "$ENVFILE" "$ETC/generated"
+if [ -z "${SKIP_USER:-}" ]; then
+    chown -R root:portal "$ETC/generated"
+fi
 
 if [ -z "${SKIP_SYSTEMD:-}" ]; then
     install -d "$(dirname "$UNIT")"
@@ -68,6 +77,10 @@ echo "Installed. Next:"
 echo "  1. Edit $ENVFILE and set LDAP_BIND_PASSWORD (the LLDAP 'portal' account password)."
 echo "  2. Copy the CA certificate to $ETC/ca.crt"
 echo "  3. systemctl start portal && systemctl status portal"
+echo "  4. Router and Caddy files with your addresses are in $ETC/generated/"
+echo "     (after changing an address in $ENVFILE, run: bash deploy/render.sh)"
 echo
-echo "The FreeRADIUS password for LXC 102 is this RADIUS_PASS value:"
-grep '^RADIUS_PASS=' "$ENVFILE"
+echo "On LXC 102, switch FreeRADIUS with:"
+PORTAL_ADDRESS="$(grep -E '^[[:space:]]*PORTAL_ADDRESS=' "$ENVFILE" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]')"
+RADIUS_PASS="$(grep -E '^RADIUS_PASS=' "$ENVFILE" | tail -n 1 | cut -d= -f2-)"
+echo "  PORTAL_URL=http://$PORTAL_ADDRESS RADIUS_PORTAL_PASSWORD=$RADIUS_PASS bash freeradius-switch.sh"

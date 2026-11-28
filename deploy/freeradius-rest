@@ -1,6 +1,6 @@
 # /etc/freeradius/3.0/mods-available/rest
 rest {
-	connect_uri = "http://10.20.0.31"
+	connect_uri = "@PORTAL_URL@"
 	connect_timeout = 3.0
 
 	authorize {

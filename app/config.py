@@ -29,14 +29,14 @@ class Settings:
     # FreeRADIUS -> portal
     radius_user: str = "radius"
     radius_pass: str = ""
-    radius_ip: str = "10.20.0.21"
+    radius_ip: str = ""  # required: RADIUS_CLIENT_IP
     # router and landing pages
     hotspot_login_url: str = "http://10.20.1.1/login"
     landing_member: str = "https://test.media.lan"
     landing_guest: str = "https://guest.media.lan"
     ca_file: str = "/etc/portal/ca.crt"
-    admin_nets: list = field(default_factory=list)
-    trusted_proxies: list = field(default_factory=lambda: ["10.20.0.11"])
+    admin_nets: list = field(default_factory=list)  # required: ADMIN_NETS
+    trusted_proxies: list = field(default_factory=list)  # required: TRUSTED_PROXIES
     # admin pages only through Caddy (HTTPS); the session cookie is HTTPS-only
     admin_via_proxy: bool = True
     cookie_secure: bool = True
@@ -57,44 +57,45 @@ class Settings:
     internet_rate: str = ""  # e.g. "2M/4M" (upload/download); empty = no limit
 
 
+def _list(name: str) -> list:
+    return [p.strip() for p in _env(name).split(",") if p.strip()]
+
+
 def load() -> Settings:
-    nets = []
-    for part in _env("ADMIN_NETS", "10.20.1.2/32").split(","):
-        part = part.strip()
-        if part:
-            nets.append(ipaddress.ip_network(part, strict=False))
+    """Read the environment. Every default lives once, in the Settings class above."""
+    d = Settings()
     return Settings(
-        db_path=_env("PORTAL_DB", "/var/lib/portal/portal.db"),
+        db_path=_env("PORTAL_DB", d.db_path),
         session_secret=_env("SESSION_SECRET"),
         fernet_key=_env("FERNET_KEY"),
-        ldap_url=_env("LDAP_URL", "ldap://10.20.0.21:3890"),
-        ldap_base=_env("LDAP_BASE", "dc=media,dc=lan"),
-        ldap_bind_user=_env("LDAP_BIND_USER", "portal"),
+        ldap_url=_env("LDAP_URL", d.ldap_url),
+        ldap_base=_env("LDAP_BASE", d.ldap_base),
+        ldap_bind_user=_env("LDAP_BIND_USER", d.ldap_bind_user),
         ldap_bind_password=_env("LDAP_BIND_PASSWORD"),
-        lldap_http=_env("LLDAP_HTTP", "http://10.20.0.21:17170"),
-        radius_user=_env("RADIUS_USER", "radius"),
+        lldap_http=_env("LLDAP_HTTP", d.lldap_http),
+        radius_user=_env("RADIUS_USER", d.radius_user),
         radius_pass=_env("RADIUS_PASS"),
-        radius_ip=_env("RADIUS_CLIENT_IP", "10.20.0.21"),
-        hotspot_login_url=_env("HOTSPOT_LOGIN_URL", "http://10.20.1.1/login"),
-        landing_member=_env("LANDING_MEMBER", "https://test.media.lan"),
-        landing_guest=_env("LANDING_GUEST", "https://guest.media.lan"),
-        ca_file=_env("CA_FILE", "/etc/portal/ca.crt"),
-        admin_nets=nets,
-        trusted_proxies=[p.strip() for p in _env("TRUSTED_PROXIES", "10.20.0.11").split(",") if p.strip()],
+        radius_ip=_env("RADIUS_CLIENT_IP"),
+        hotspot_login_url=_env("HOTSPOT_LOGIN_URL", d.hotspot_login_url),
+        landing_member=_env("LANDING_MEMBER", d.landing_member),
+        landing_guest=_env("LANDING_GUEST", d.landing_guest),
+        ca_file=_env("CA_FILE", d.ca_file),
+        admin_nets=[ipaddress.ip_network(n, strict=False) for n in _list("ADMIN_NETS")],
+        trusted_proxies=[str(ipaddress.ip_address(p)) for p in _list("TRUSTED_PROXIES")],
         admin_via_proxy=_env("ADMIN_VIA_PROXY", "1") != "0",
         cookie_secure=_env("COOKIE_SECURE", "1") != "0",
         router_url=_env("ROUTER_URL"),
-        router_user=_env("ROUTER_USER", "portal"),
+        router_user=_env("ROUTER_USER", d.router_user),
         router_pass=_env("ROUTER_PASS"),
         navidrome_url=_env("NAVIDROME_URL").rstrip("/"),
         navidrome_admin=_env("NAVIDROME_ADMIN"),
         navidrome_pass=_env("NAVIDROME_PASS"),
-        token_ttl=_int("TOKEN_TTL", 60),
-        guest_seconds=_int("GUEST_SECONDS", 7200),
-        guest_idle=_int("GUEST_IDLE", 900),
-        guest_per_day=_int("GUEST_PER_DAY", 6),
-        member_seconds=_int("MEMBER_SECONDS", 43200),
-        member_idle=_int("MEMBER_IDLE", 3600),
+        token_ttl=_int("TOKEN_TTL", d.token_ttl),
+        guest_seconds=_int("GUEST_SECONDS", d.guest_seconds),
+        guest_idle=_int("GUEST_IDLE", d.guest_idle),
+        guest_per_day=_int("GUEST_PER_DAY", d.guest_per_day),
+        member_seconds=_int("MEMBER_SECONDS", d.member_seconds),
+        member_idle=_int("MEMBER_IDLE", d.member_idle),
         internet_rate=_env("INTERNET_RATE"),
     )
 
@@ -103,9 +104,14 @@ S = load()
 
 
 def require_secrets() -> None:
+    """Refuse to start without the secrets and the site-specific security settings.
+    The network settings have no defaults on purpose: a default that matched the design
+    network could quietly trust the wrong machine on any other network."""
     missing = [n for n, v in {
         "SESSION_SECRET": S.session_secret, "FERNET_KEY": S.fernet_key,
         "LDAP_BIND_PASSWORD": S.ldap_bind_password, "RADIUS_PASS": S.radius_pass,
+        "RADIUS_CLIENT_IP": S.radius_ip, "ADMIN_NETS": S.admin_nets,
+        "TRUSTED_PROXIES": S.trusted_proxies,
     }.items() if not v]
     if missing:
         raise RuntimeError("missing required settings: " + ", ".join(missing))

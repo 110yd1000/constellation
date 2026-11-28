@@ -1,13 +1,14 @@
-# Add to /etc/caddy/Caddyfile in LXC 101, below the (members) snippet from phase 3.
+# Template: install.sh writes the filled-in copy to /etc/portal/generated/Caddyfile-portal.snippet
+# Add that copy to /etc/caddy/Caddyfile in LXC 101, below the (members) snippet from phase 3.
 # Gives the admin pages HTTPS. Everything except /admin is refused on this name.
-# (The login, guest and sign-up pages stay on plain HTTP at http://10.20.0.31 because
+# (The login, guest and sign-up pages stay on plain HTTP at http://@PORTAL_ADDRESS@ because
 #  clients cannot reach the HTTPS sites until they have logged in.)
 
 https://portal.media.lan {
     import members
     @admin path /admin /admin/*
     handle @admin {
-        reverse_proxy 10.20.0.31:80
+        reverse_proxy @PORTAL_ADDRESS@:80
     }
     handle {
         respond "Not found" 404

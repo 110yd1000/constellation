@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Switch FreeRADIUS in LXC 102 from the phase 3 test setup to the portal. Run as root:
-#     RADIUS_PORTAL_PASSWORD=<RADIUS_PASS from the portal's portal.env> bash freeradius-switch.sh
-# Optional: PORTAL_URL (default http://10.20.0.31), RADDB (default /etc/freeradius/3.0),
+#     PORTAL_URL=http://<portal address> RADIUS_PORTAL_PASSWORD=<RADIUS_PASS from portal.env> bash freeradius-switch.sh
+# install.sh prints this command with both values filled in.
+# Optional: RADDB (default /etc/freeradius/3.0),
 #           SKIP_APT=1 (do not install freeradius-rest), SKIP_RESTART=1 (check only, change nothing live)
 #
 # The new configuration is built and checked in a scratch copy first. Your live configuration is
@@ -9,11 +10,13 @@
 set -euo pipefail
 
 : "${RADIUS_PORTAL_PASSWORD:?Set RADIUS_PORTAL_PASSWORD to the RADIUS_PASS value on LXC 103}"
-PORTAL_URL="${PORTAL_URL:-http://10.20.0.31}"
+: "${PORTAL_URL:?Set PORTAL_URL to the portal address, for example http://<PORTAL_ADDRESS from portal.env>}"
 RADDB="${RADDB:-/etc/freeradius/3.0}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 [ -d "$RADDB" ] || { echo "No FreeRADIUS configuration at $RADDB" >&2; exit 1; }
+case "$PORTAL_URL" in http://*|https://*) ;; *) echo "PORTAL_URL must start with http:// or https://" >&2; exit 1;; esac
+case "$PORTAL_URL" in *[\'\"\\\&\|\ ]*) echo "PORTAL_URL must not contain quotes, spaces, backslashes, & or |." >&2; exit 1;; esac
 case "$RADIUS_PORTAL_PASSWORD" in *[\'\"\\\&\|]*) echo "The password must not contain quotes, backslashes, & or |." >&2; exit 1;; esac
 
 # The rest module is a separate Debian package; without it the configuration cannot load.
@@ -30,7 +33,7 @@ apply_to() {  # apply_to <config dir>
     # Without the stock default site the eap module has no section to attach to, so it goes too.
     # (This switches off 802.1X; the portal handles Wi-Fi logins instead.)
     rm -f "$d/sites-enabled/default" "$d/sites-enabled/inner-tunnel" "$d/mods-enabled/eap"
-    sed "s|http://10.20.0.31|$PORTAL_URL|; s|<RADIUS_PORTAL_PASSWORD>|$RADIUS_PORTAL_PASSWORD|g" \
+    sed "s|@PORTAL_URL@|$PORTAL_URL|; s|<RADIUS_PORTAL_PASSWORD>|$RADIUS_PORTAL_PASSWORD|g" \
         "$HERE/freeradius-rest" > "$d/mods-available/rest"
     ln -sf ../mods-available/rest "$d/mods-enabled/rest"
     cp "$HERE/freeradius-site-media" "$d/sites-available/media"
