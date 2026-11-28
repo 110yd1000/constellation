@@ -40,7 +40,7 @@ Then, in this order:
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 44 tests, no network needed |
+| `tests/` | 45 tests, no network needed |
 
 ## Addresses
 
