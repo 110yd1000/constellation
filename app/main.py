@@ -411,6 +411,9 @@ def _member_user(request: Request, csrf=None):
 
 @app.get("/member/claim")
 def member_claim(request: Request, ticket: str = ""):
+    peer = request.client.host if request.client else ""
+    if config.S.admin_via_proxy and peer not in config.S.trusted_proxies:
+        return notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
     if not ticket or len(ticket) > 128:
         return notice(request, "Invalid sign-in", "Return to the Wi-Fi login page and sign in again.", 400)
     hashed = sec.hash_token(ticket)

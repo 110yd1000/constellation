@@ -75,6 +75,7 @@ def purge() -> None:
     t = db.now()
     with db.conn() as c:
         c.execute("DELETE FROM login_tokens WHERE created_at < ?", (t - 86400,))
+        c.execute("DELETE FROM member_tickets WHERE expires_at < ?", (t,))
         c.execute("DELETE FROM guest_vouchers WHERE created_at < ?", (t - 2 * 86400,))
         c.execute("UPDATE signups SET status='rejected', password_enc=NULL, reason='expired', "
                   "decided_by='system', decided_at=? WHERE status='pending' AND created_at < ?",

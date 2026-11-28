@@ -533,3 +533,13 @@ def test_guest_handoff_does_not_create_member_ticket(client):
     assert r.status_code == 200 and "guest.media.lan" in r.text
     with db.conn() as c:
         assert c.execute("SELECT COUNT(*) FROM member_tickets").fetchone()[0] == 0
+
+
+def test_member_ticket_claim_requires_https_proxy(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"member1": "member-password"})
+    st["groups"]["member1"] = ["media_members"]
+    r = client.post("/login", data={"username": "member1", "password": "member-password", "mac": MAC})
+    dst = re.search(r'name="dst" value="([^"]+)"', r.text).group(1)
+    ticket = dst.split("ticket=", 1)[1]
+    monkeypatch.setattr(config.S, "admin_via_proxy", True)
+    assert client.get("/member/claim", params={"ticket": ticket}).status_code == 403
