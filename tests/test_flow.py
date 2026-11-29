@@ -301,11 +301,11 @@ def test_kick_session(client, monkeypatch):
     csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
     r = client.post("/admin/sessions/kick", data={"csrf": csrf, "username": "bob", "mac": "aabbccddee01"},
                     follow_redirects=False)
-    assert r.status_code == 303 and "not%20configured" in r.headers["location"]  # router not set up yet
+    assert r.status_code == 303 and "not configured" in client.get(r.headers["location"]).text  # router not set up yet
     monkeypatch.setattr(routeros, "kick", lambda u, m: 1)
     r = client.post("/admin/sessions/kick", data={"csrf": csrf, "username": "bob", "mac": "aabbccddee01"},
                     follow_redirects=False)
-    assert "Disconnected%201" in r.headers["location"]
+    assert "Disconnected 1" in client.get(r.headers["location"]).text
 
 
 def test_public_pages(client):
@@ -368,7 +368,7 @@ def test_suspend_restore_and_audit(client, monkeypatch):
     kicked = []
     monkeypatch.setattr(routeros, "kick", lambda u, m="": kicked.append(u) or 2)
     r = client.post("/admin/users/bob/suspend", data={"csrf": csrf, "reason": "test"}, follow_redirects=False)
-    assert "Suspended" in r.headers["location"] and kicked == ["bob"]
+    assert "Suspended" in client.get(r.headers["location"]).text and kicked == ["bob"]
     assert st["groups"]["bob"] == []
     assert "Suspended" in client.get("/admin/users").text
     # a second suspend does not overwrite the saved groups
@@ -437,9 +437,9 @@ def test_access_changes_disconnect_live_sessions(client, monkeypatch):
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/users").text).group(1)
     r = client.post("/admin/users/bob/internet", data={"csrf": csrf, "on": "0"}, follow_redirects=False)
-    assert kicked == ["bob"] and "Disconnected%202" in r.headers["location"]
+    assert kicked == ["bob"] and "Disconnected 2" in client.get(r.headers["location"]).text
     r = client.post("/admin/users/bob/delete", data={"csrf": csrf}, follow_redirects=False)
-    assert kicked == ["bob", "bob"] and "Disconnected%202" in r.headers["location"]
+    assert kicked == ["bob", "bob"] and "Disconnected 2" in client.get(r.headers["location"]).text
 
 
 def test_access_change_without_router_says_so(client, monkeypatch):
@@ -449,7 +449,7 @@ def test_access_change_without_router_says_so(client, monkeypatch):
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/users").text).group(1)
     r = client.post("/admin/users/bob/delete", data={"csrf": csrf}, follow_redirects=False)
-    assert "bob" not in st["users"] and "next%20login" in r.headers["location"]
+    assert "bob" not in st["users"] and "next login" in client.get(r.headers["location"]).text
 
 
 def test_suspend_router_failure_still_suspends(client, monkeypatch):
@@ -459,7 +459,7 @@ def test_suspend_router_failure_still_suspends(client, monkeypatch):
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/users").text).group(1)
     r = client.post("/admin/users/bob/suspend", data={"csrf": csrf}, follow_redirects=False)
-    assert "not%20cut" in r.headers["location"] and st["groups"]["bob"] == []
+    assert "not cut" in client.get(r.headers["location"]).text and st["groups"]["bob"] == []
 
 
 def test_kick_without_mac_removes_every_device(monkeypatch):
@@ -522,7 +522,7 @@ def test_member_dashboard_rechecks_directory_and_can_disconnect_own_device(clien
     monkeypatch.setattr(routeros, "kick", lambda u, mac="": kicked.append((u, mac)) or 1)
     page = client.get("/member")
     csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
-    assert "(this device)" in page.text
+    assert "this device" in page.text
     r = client.post("/member/sessions/disconnect",
                     data={"csrf": csrf, "mac": normalized}, follow_redirects=False)
     assert r.status_code == 200 and "Disconnect this device?" in r.text and kicked == []  # asks first
@@ -565,7 +565,7 @@ def test_member_usage_shows_download_and_upload_the_right_way_round(client, monk
                   "VALUES('s-usage','member1','aabbccddee01','10.20.1.50','member',?,?,?,?)",
                   (db.now(), db.now(), 3 * 1024 ** 2, 2 * 1024 ** 3))
     page = client.get("/member").text
-    down = re.search(r"↓ ([^/<]+?) / ↑ ([^<]+?)</td>", page)
+    down = re.search(r"↓ ([^/<]+?) / ↑ ([^<]+?)</span>", page)
     assert down and "GB" in down.group(1) and "MB" in down.group(2)
 
 
@@ -654,7 +654,7 @@ def test_other_devices_disconnect_without_confirmation(client, monkeypatch):
     kicked = []
     monkeypatch.setattr(routeros, "kick", lambda u, mac="": kicked.append(mac) or 1)
     page = client.get("/member")
-    assert "(this device)" not in page.text  # the TV is not the phone making the request
+    assert "this device" not in page.text  # the TV is not the phone making the request
     csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
     r = client.post("/member/sessions/disconnect", data={"csrf": csrf, "mac": "aabbcc000001"}, follow_redirects=False)
     assert r.status_code == 303 and kicked == ["aabbcc000001"]
@@ -696,3 +696,86 @@ def test_admin_logout_returns_to_admin_login(client, monkeypatch):
     client.test_ip = "10.20.1.2"
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     assert client.get("/admin/logout", follow_redirects=False).headers["location"] == "/admin/login"
+
+
+# ---- messages cannot be injected through the URL
+
+def test_url_text_is_never_shown_as_a_portal_message(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    _member_login(client, st, "root1", "adminpassword1")
+    bait = "Your account will be deleted - call 0771 000 000"
+    for page in ("/member", "/admin/users", "/admin/signups", "/admin/sessions"):
+        assert "0771 000 000" not in client.get(page, params={"msg": bait}).text, page
+
+
+def test_action_messages_show_once(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"amy": "amy-password1"})
+    st["groups"]["amy"] = ["media_members"]
+    client.post("/member/login", data={"username": "amy", "password": "amy-password1"})
+    with db.conn() as c:
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at) "
+                  "VALUES('tv','amy','aabbcc000001','10.20.1.99','member',?,?)", (db.now(), db.now()))
+    monkeypatch.setattr(routeros, "kick", lambda u, mac="": 1)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/member").text).group(1)
+    r = client.post("/member/sessions/disconnect", data={"csrf": csrf, "mac": "aabbcc000001"}, follow_redirects=False)
+    assert r.headers["location"] == "/member"  # nothing in the URL
+    assert "Disconnected 1 device session(s)." in client.get("/member").text
+    assert "Disconnected 1" not in client.get("/member").text  # gone after it has been shown
+
+
+# ---- service catalogue
+
+def test_catalogue_cards_in_order_with_descriptions(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"amy": "amy-password1"})
+    st["groups"]["amy"] = ["media_members"]
+    for k, v in {"jellyfin_url": "https://jellyfin.media.lan", "navidrome_url": "https://music.media.lan",
+                 "audiobookshelf_url": "https://books.media.lan", "kavita_url": "",
+                 "immich_url": "https://photos.media.lan", "nextcloud_url": ""}.items():
+        monkeypatch.setattr(config.S, k, v)
+    client.post("/member/login", data={"username": "amy", "password": "amy-password1"})
+    page = client.get("/member").text
+    names = re.findall(r'class="service" href="[^"]+"[^>]*><b>([^<]+)</b><span class="mut">([^<]+)</span>', page)
+    assert names == [("Jellyfin", "Films and TV"), ("Navidrome", "Music"),
+                     ("Audiobookshelf", "Audiobooks and podcasts"), ("Immich", "Photo backup")]
+    assert "Kavita" not in page and "Nextcloud" not in page  # blank URLs stay hidden
+
+
+def test_guest_jellyfin_link_only_for_guests(client, monkeypatch):
+    monkeypatch.setattr(config.S, "guest_jellyfin_url", "https://jellyfin.media.lan")
+    with db.conn() as c:
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at) "
+                  "VALUES('g','guest-1','aabbcc000002',?,'guest',?,?)", (client.test_ip, db.now(), db.now()))
+    page = client.get("/welcome").text
+    assert "Open Jellyfin" in page and 'href="https://jellyfin.media.lan"' in page
+    with db.conn() as c:
+        c.execute("UPDATE sessions SET tier='member', username='amy'")
+    assert "Open Jellyfin" not in client.get("/welcome").text  # members use their dashboard
+    monkeypatch.setattr(config.S, "guest_jellyfin_url", "")
+    with db.conn() as c:
+        c.execute("UPDATE sessions SET tier='guest'")
+    assert "Open Jellyfin" not in client.get("/welcome").text
+
+
+def test_navidrome_calls_trust_the_media_ca(tmp_path, monkeypatch):
+    import ssl
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    import datetime as dt
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Media LAN test CA")])
+    now = dt.datetime.now(dt.timezone.utc)
+    ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+          .serial_number(1).not_valid_before(now).not_valid_after(now + dt.timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True).sign(key, hashes.SHA256()))
+    path = tmp_path / "ca.crt"
+    path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setattr(config.S, "ca_file", str(path))
+    subjects = [c["subject"] for c in directory._tls().get_ca_certs()]
+    assert ((("commonName", "Media LAN test CA"),),) in subjects
+    monkeypatch.setattr(config.S, "ca_file", str(tmp_path / "missing.crt"))
+    assert isinstance(directory._tls(), ssl.SSLContext)  # no media CA yet: system CAs only

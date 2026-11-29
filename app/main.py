@@ -19,7 +19,6 @@ from starlette.middleware.sessions import SessionMiddleware
 from . import config, db, directory, routeros, services
 from . import security as sec
 
-S = config.S
 log = logging.getLogger("portal")
 BASE = Path(__file__).parent
 templates = Jinja2Templates(directory=str(BASE / "templates"))
@@ -41,6 +40,8 @@ def _fmt_bytes(n):
 
 templates.env.filters["ftime"] = _fmt_time
 templates.env.filters["fbytes"] = _fmt_bytes
+templates.env.filters["fmac"] = lambda m: ":".join(m[i:i + 2] for i in range(0, 12, 2)).upper() \
+    if m and len(m) == 12 else (m or "Unknown")
 
 
 async def _housekeeping():
@@ -189,7 +190,7 @@ def issue_token(username: str, tier: str, mac: str) -> str:
     t = db.now()
     with db.conn() as c:
         c.execute("INSERT INTO login_tokens(token_hash, username, tier, mac, created_at, expires_at) "
-                  "VALUES(?,?,?,?,?,?)", (sec.hash_token(token), username, tier, mac, t, t + S.token_ttl))
+                  "VALUES(?,?,?,?,?,?)", (sec.hash_token(token), username, tier, mac, t, t + config.S.token_ttl))
     return token
 
 
@@ -394,7 +395,7 @@ def welcome(request: Request):
                         "ORDER BY updated_at DESC LIMIT 1", (ip_of(request), db.now() - 3600)).fetchone()
     s = config.S
     return render(request, "welcome.html", who=row["username"] if row else "", tier=row["tier"] if row else "",
-                  dashboard_url=s.member_portal_url + "/member", ca_url=config.base_url(s) + "/ca",
+                  dashboard_url=s.member_portal_url + "/member", guest_jellyfin_url=s.guest_jellyfin_url, ca_url=config.base_url(s) + "/ca",
                   welcome_url=config.base_url(s) + "/welcome", guest_hours=f"{s.guest_seconds / 3600:g}")
 
 
@@ -491,10 +492,33 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
 
 
 # ---- member dashboard ------------------------------------------------------------------
+
+def catalogue() -> list:
+    """(name, what it is for, URL) for every app the dashboard can list; blank URLs are hidden."""
+    s = config.S
+    return [
+        ("Jellyfin", "Films and TV", s.jellyfin_url),
+        ("Navidrome", "Music", s.navidrome_url),
+        ("Audiobookshelf", "Audiobooks and podcasts", s.audiobookshelf_url),
+        ("Kavita", "Books and comics", s.kavita_url),
+        ("Immich", "Photo backup", s.immich_url),
+        ("Nextcloud", "Files", s.nextcloud_url),
+    ]
+
 # The member page and the admin pages share one session cookie (same host), so each side only
 # ever adds or removes its own keys: signing in or out of one must not end the other.
-MEMBER_KEYS = ("member", "member_csrf")
-ADMIN_KEYS = ("admin", "csrf")
+MEMBER_KEYS = ("member", "member_csrf", "member_flash")
+ADMIN_KEYS = ("admin", "csrf", "admin_flash")
+
+
+def flash(request: Request, side: str, text: str) -> None:
+    """One-time message for the next page. Kept in the signed session cookie rather than the URL,
+    so a link cannot put its own words on a portal page."""
+    request.session[f"{side}_flash"] = str(text)[:300]
+
+
+def take_flash(request: Request, side: str) -> str:
+    return request.session.pop(f"{side}_flash", "")
 
 
 def end_session(request: Request, keys: tuple) -> None:
@@ -559,15 +583,11 @@ def member_dashboard(request: Request):
             "SELECT mac, ip, tier, start_at, updated_at, bytes_in, bytes_out FROM sessions "
             "WHERE username=? AND stop_at IS NULL AND updated_at>? ORDER BY updated_at DESC",
             (username, db.now() - 7200)).fetchall()
-    services_list = [
-        ("Jellyfin", S.jellyfin_url), ("Immich", S.immich_url),
-        ("Navidrome", S.navidrome_url), ("Nextcloud", S.nextcloud_url),
-        ("Kavita", S.kavita_url),
-    ]
-    available = [{"name": name, "url": url} for name, url in services_list if url]
+    available = [{"name": n, "what": w, "url": u} for n, w, u in catalogue() if u]
     here = ip_of(request)
     return render(request, "member_dashboard.html", username=username, groups=groups,
-                  csrf=request.session["member_csrf"], sessions=sessions, services=available, here=here)
+                  csrf=request.session["member_csrf"], sessions=sessions, services=available, here=here,
+                  msg=take_flash(request, "member"))
 
 
 @app.post("/member/sessions/disconnect")
@@ -591,7 +611,8 @@ def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form(""
         msg = f"Disconnected {removed} device session(s)." if removed else "The router no longer shows that device as connected."
     except routeros.RouterError as e:
         msg = f"Could not disconnect the device: {e}"
-    return RedirectResponse("/member?msg=" + quote(msg), status_code=303)
+    flash(request, "member", msg)
+    return RedirectResponse("/member", status_code=303)
 
 
 @app.post("/member/logout")
@@ -732,7 +753,7 @@ def admin_signups(request: Request):
         pending = c.execute("SELECT * FROM signups WHERE status='pending' ORDER BY created_at").fetchall()
         done = c.execute("SELECT * FROM signups WHERE status!='pending' ORDER BY decided_at DESC LIMIT 20").fetchall()
     return render(request, "admin_signups.html", admin=user, csrf=request.session["csrf"],
-                  pending=pending, done=done, msg=request.query_params.get("msg", ""))
+                  pending=pending, done=done, msg=take_flash(request, "admin"))
 
 
 @app.post("/admin/signups/{sid}/approve")
@@ -741,7 +762,9 @@ def admin_approve(request: Request, sid: str, csrf: str = Form(""), internet: st
     if resp:
         return resp
     err = services.approve(sid[:40], user, bool(internet))
-    return RedirectResponse("/admin/signups" + (f"?msg={quote(err)}" if err else ""), status_code=303)
+    if err:
+        flash(request, "admin", err)
+    return RedirectResponse("/admin/signups", status_code=303)
 
 
 @app.post("/admin/signups/{sid}/reject")
@@ -750,7 +773,9 @@ def admin_reject(request: Request, sid: str, csrf: str = Form(""), reason: str =
     if resp:
         return resp
     err = services.reject(sid[:40], user, reason.strip() or "rejected")
-    return RedirectResponse("/admin/signups" + (f"?msg={quote(err)}" if err else ""), status_code=303)
+    if err:
+        flash(request, "admin", err)
+    return RedirectResponse("/admin/signups", status_code=303)
 
 
 @app.get("/admin/users", response_class=HTMLResponse)
@@ -767,7 +792,7 @@ def admin_users(request: Request):
                                                          "WHERE status='approved'")}
         held = {r["username"]: r for r in c.execute("SELECT * FROM suspensions")}
     return render(request, "admin_users.html", admin=user, csrf=request.session["csrf"], users=users,
-                  contacts=contacts, held=held, error=error, msg=request.query_params.get("msg", ""))
+                  contacts=contacts, held=held, error=error, msg=take_flash(request, "admin"))
 
 
 def _disconnect(admin: str, name: str) -> str:
@@ -793,7 +818,8 @@ def _user_action(request: Request, name: str, csrf: str, fn):
         msg = fn(user, name) or "Done."
     except directory.DirectoryError as e:
         msg = f"Failed: {e}"
-    return RedirectResponse(f"/admin/users?msg={quote(msg)}", status_code=303)
+    flash(request, "admin", msg)
+    return RedirectResponse("/admin/users", status_code=303)
 
 
 @app.post("/admin/users/{name}/internet")
@@ -903,7 +929,7 @@ def admin_sessions(request: Request):
         rows = c.execute("SELECT * FROM sessions WHERE stop_at IS NULL AND updated_at>? "
                          "ORDER BY start_at DESC", (db.now() - 1800,)).fetchall()
     return render(request, "admin_sessions.html", admin=user, csrf=request.session["csrf"], rows=rows,
-                  msg=request.query_params.get("msg", ""))
+                  msg=take_flash(request, "admin"))
 
 
 @app.post("/admin/sessions/kick")
@@ -918,4 +944,5 @@ def admin_kick(request: Request, csrf: str = Form(""), username: str = Form(""),
             db.audit(c, user, "kick", username, mac)
     except routeros.RouterError as e:
         msg = f"Failed: {e}"
-    return RedirectResponse(f"/admin/sessions?msg={quote(msg)}", status_code=303)
+    flash(request, "admin", msg)
+    return RedirectResponse("/admin/sessions", status_code=303)

@@ -1,6 +1,8 @@
 """LLDAP (LDAP bind + GraphQL), and the optional Navidrome account sync."""
 import logging
+import os
 import re
+import ssl
 
 import httpx
 from ldap3 import Connection, Server
@@ -158,18 +160,28 @@ def list_users() -> list:
 
 # ---- Navidrome (optional: skipped until NAVIDROME_URL is set in phase 5) --------------
 
+def _tls():
+    """System CAs plus the media CA (CA_FILE), so NAVIDROME_URL can be the https://*.media.lan
+    address members open as well as a plain internal http:// one."""
+    ctx = ssl.create_default_context()
+    if os.path.isfile(config.S.ca_file):
+        ctx.load_verify_locations(config.S.ca_file)
+    return ctx
+
+
 def navidrome_create(username: str, password: str, email: str) -> None:
     s = config.S
     if not s.navidrome_url:
         return
+    tls = _tls()
     try:
         r = httpx.post(f"{s.navidrome_url}/auth/login",
-                       json={"username": s.navidrome_admin, "password": s.navidrome_pass}, timeout=5)
+                       json={"username": s.navidrome_admin, "password": s.navidrome_pass}, timeout=5, verify=tls)
         r.raise_for_status()
         token = r.json()["token"]
         r = httpx.post(f"{s.navidrome_url}/api/user", headers={"X-ND-Authorization": f"Bearer {token}"},
                        json={"userName": username, "name": username, "email": email,
-                             "password": password, "isAdmin": False}, timeout=8)
+                             "password": password, "isAdmin": False}, timeout=8, verify=tls)
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise DirectoryError(f"Navidrome request failed: {e}") from e
     if r.status_code >= 300 and "already" not in r.text.lower() and "unique" not in r.text.lower():
