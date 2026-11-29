@@ -23,6 +23,15 @@ button.sm{margin-top:0;padding:.3rem .7rem;font-size:.9rem}
 .err{color:#b3261e;font-weight:600}
 .ok{color:#1b7f3b;font-weight:600}
 .mut{color:var(--mut)}
+.service-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(9.5rem,1fr));gap:.6rem}
+.service{display:flex;flex-direction:column;gap:.2rem;padding:.8rem;border:1px solid var(--line);border-radius:10px;color:inherit;text-decoration:none}
+.service b{color:var(--acc)}
+.service:hover,.service:focus-visible{border-color:var(--acc)}
+.service .mut{font-size:.88rem}
+.devices{list-style:none;margin:0;padding:0}
+.devices li{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
+.devices li>div{min-width:0;overflow-wrap:anywhere}
+.devices .mut{font-size:.88rem}
 .warn{border-left:4px solid #b26a00;background:rgba(178,106,0,.1)}
 code.copy{display:block;padding:.55rem .7rem;border:1px solid var(--line);border-radius:8px;font:.95rem ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all;user-select:all;-webkit-user-select:all}
 table{width:100%;border-collapse:collapse;font-size:.92rem}

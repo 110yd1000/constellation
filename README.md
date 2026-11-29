@@ -105,7 +105,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 82 tests, no network needed |
+| `tests/` | 87 tests, no network needed |
 
 ## Addresses
 
@@ -138,7 +138,7 @@ once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at th
 
 After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests land on the portal's own welcome page (`/welcome`).
 
-`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `IMMICH_URL`, `NAVIDROME_URL`, `NEXTCLOUD_URL` and `KAVITA_URL` values publish those links on the member page; blank values stay hidden. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
+`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `NAVIDROME_URL`, `AUDIOBOOKSHELF_URL`, `KAVITA_URL`, `IMMICH_URL` and `NEXTCLOUD_URL` values publish those apps on the member page, in that order; blank values stay hidden. `NAVIDROME_URL` is also the address used to create Navidrome accounts on approval, so it can be the `https://….media.lan` address members open (the portal trusts the media CA in `CA_FILE` for that call). `GUEST_JELLYFIN_URL` adds an "Open Jellyfin" button to the guests' welcome page; the guest library and how guests sign in to it are set up in Jellyfin. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
 
 Members who are already online (so the router no longer shows them the Wi-Fi login page) sign in at `/member/login` with their LLDAP username and password; the same lockout as the Wi-Fi login applies. Signing out of the member page does not affect the Wi-Fi connection, and the member and admin pages keep separate sign-ins in the same browser.
 

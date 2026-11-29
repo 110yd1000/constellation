@@ -43,6 +43,8 @@ class Settings:
     immich_url: str = ""
     nextcloud_url: str = ""
     kavita_url: str = ""
+    audiobookshelf_url: str = ""
+    guest_jellyfin_url: str = ""   # shown to guests on the welcome page (their limited library)
     landing_guest: str = ""    # empty = the portal's own /welcome page
     ca_file: str = "/etc/portal/ca.crt"
     # HTTPS certificate for PUBLIC_URL (copied there by the certbot hook); admin pages warn before it expires
@@ -113,6 +115,8 @@ def load() -> Settings:
         immich_url=_env("IMMICH_URL").rstrip("/"),
         nextcloud_url=_env("NEXTCLOUD_URL").rstrip("/"),
         kavita_url=_env("KAVITA_URL").rstrip("/"),
+        audiobookshelf_url=_env("AUDIOBOOKSHELF_URL").rstrip("/"),
+        guest_jellyfin_url=_env("GUEST_JELLYFIN_URL").rstrip("/"),
         landing_guest=_env("LANDING_GUEST"),
         ca_file=_env("CA_FILE", d.ca_file),
         cert_file=_env("CERT_FILE", d.cert_file),
