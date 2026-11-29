@@ -4,6 +4,6 @@
 <div class="card">
   <h1>{{ title }}</h1>
   <p>{{ text }}</p>
-  <a class="btn alt" href="/">Back</a>
+  <a class="btn alt" href="{{ back or '/' }}">Back</a>
 </div>
 {% endblock %}

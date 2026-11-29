@@ -287,10 +287,10 @@ def test_user_admin_actions(client, monkeypatch):
 
 
 def test_kick_session(client, monkeypatch):
-    fake_dir(monkeypatch)
-    monkeypatch.setattr(directory, "authenticate", lambda u, p: {"media_admin"})
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
     client.test_ip = "10.20.1.2"
-    client.post("/admin/login", data={"username": "root1", "password": "x"})
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     csrf = re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/users").text)
     csrf = csrf.group(1) if csrf else main.sec.new_token()
     with db.conn() as c:
@@ -522,8 +522,12 @@ def test_member_dashboard_rechecks_directory_and_can_disconnect_own_device(clien
     monkeypatch.setattr(routeros, "kick", lambda u, mac="": kicked.append((u, mac)) or 1)
     page = client.get("/member")
     csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    assert "(this device)" in page.text
     r = client.post("/member/sessions/disconnect",
                     data={"csrf": csrf, "mac": normalized}, follow_redirects=False)
+    assert r.status_code == 200 and "Disconnect this device?" in r.text and kicked == []  # asks first
+    r = client.post("/member/sessions/disconnect",
+                    data={"csrf": csrf, "mac": normalized, "confirm": "1"}, follow_redirects=False)
     assert r.status_code == 303 and kicked == [("member1", normalized)]
     st["groups"]["member1"] = []
     assert client.get("/member").status_code == 403
@@ -588,3 +592,107 @@ def test_admin_and_member_sessions_do_not_end_each_other(client, monkeypatch):
     assert client.get("/member").status_code == 200
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
     assert client.get("/member").status_code == 200
+
+
+# ---- bug 3: members already online can sign in to the member page
+
+def test_member_login_form_and_sign_out(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"amy": "amy-password1", "dana": "dana-password1", "newbie": "newbie-pass1"})
+    st["groups"].update({"amy": ["media_members"], "dana": [], "newbie": []})
+    assert client.get("/member", follow_redirects=False).headers["location"] == "/member/login"
+    assert "Member sign-in" in client.get("/member/login").text
+    r = client.post("/member/login", data={"username": "amy", "password": "wrong"})
+    assert r.status_code == 401 and "Wrong username or password" in r.text
+    with db.conn() as c:
+        c.execute("INSERT INTO suspensions(username,prev_groups,by_admin,reason,created_at) "
+                  "VALUES('dana','media_members','root','x',?)", (db.now(),))
+    assert "suspended" in client.post("/member/login", data={"username": "dana", "password": "dana-password1"}).text
+    r = client.post("/member/login", data={"username": "newbie", "password": "newbie-pass1"})
+    assert r.status_code == 403 and "does not have member access" in r.text
+    r = client.post("/member/login", data={"username": " Amy ", "password": "amy-password1"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/member"
+    page = client.get("/member")
+    assert page.status_code == 200 and "Welcome, amy" in page.text
+    assert client.get("/member/login", follow_redirects=False).headers["location"] == "/member"
+    with db.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM audit_log WHERE action='member-login' AND target='amy'").fetchone()[0] == 1
+    csrf = re.search(r'action="/member/logout".*?name="csrf" value="([^"]+)"', page.text, re.S).group(1)
+    r = client.post("/member/logout", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"] == "/member/login?out=1"
+    assert "You are signed out" in client.get("/member/login?out=1").text
+
+
+def test_member_login_locks_after_wrong_passwords(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"amy": "amy-password1"})
+    st["groups"]["amy"] = ["media_members"]
+    for _ in range(5):
+        client.post("/member/login", data={"username": "amy", "password": "wrong"})
+    r = client.post("/member/login", data={"username": "amy", "password": "amy-password1"})
+    assert r.status_code == 429 and 'href="/member/login"' in r.text
+
+
+def test_member_login_needs_https(client, monkeypatch):
+    monkeypatch.setattr(config.S, "admin_via_proxy", True)
+    assert client.get("/member/login").status_code == 403
+    assert client.post("/member/login", data={"username": "a", "password": "b"}).status_code == 403
+
+
+def test_expired_ticket_points_to_member_login(client):
+    r = client.get("/member/claim", params={"ticket": "nope"})
+    assert r.status_code == 401 and "member page" in r.text and 'href="/member/login"' in r.text
+
+
+# ---- bug 4: the device in your hand is marked and needs confirming
+
+def test_other_devices_disconnect_without_confirmation(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"amy": "amy-password1"})
+    st["groups"]["amy"] = ["media_members"]
+    client.post("/member/login", data={"username": "amy", "password": "amy-password1"})
+    with db.conn() as c:
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at) "
+                  "VALUES('tv','amy','aabbcc000001','10.20.1.99','member',?,?)", (db.now(), db.now()))
+    kicked = []
+    monkeypatch.setattr(routeros, "kick", lambda u, mac="": kicked.append(mac) or 1)
+    page = client.get("/member")
+    assert "(this device)" not in page.text  # the TV is not the phone making the request
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = client.post("/member/sessions/disconnect", data={"csrf": csrf, "mac": "aabbcc000001"}, follow_redirects=False)
+    assert r.status_code == 303 and kicked == ["aabbcc000001"]
+
+
+# ---- admin pages re-check LLDAP on every request
+
+def test_admin_access_withdrawn_takes_effect_at_once(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    assert client.get("/admin/users").status_code == 200
+    st["groups"]["root1"] = ["media_members"]  # removed from media_admin in LLDAP
+    r = client.get("/admin/users")
+    assert r.status_code == 403 and "Admin access withdrawn" in r.text
+    st["groups"]["root1"] = ["media_admin"]  # the session itself was ended, not just refused once
+    assert client.get("/admin/users", follow_redirects=False).headers["location"] == "/admin/login"
+    with db.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM audit_log WHERE action='admin-access-withdrawn'").fetchone()[0] == 1
+
+
+def test_admin_pages_fail_closed_when_lldap_is_down(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+
+    def down(u):
+        raise directory.DirectoryError("down")
+    monkeypatch.setattr(directory, "groups_of", down)
+    r = client.get("/admin/users")
+    assert r.status_code == 503 and "LLDAP did not answer" in r.text
+
+
+def test_admin_logout_returns_to_admin_login(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    assert client.get("/admin/logout", follow_redirects=False).headers["location"] == "/admin/login"
