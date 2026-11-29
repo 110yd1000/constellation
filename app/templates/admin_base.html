@@ -8,6 +8,8 @@
   <a href="/admin/audit">Audit</a>
   <a href="/admin/logout">Log out ({{ admin }})</a>
 </nav>
+{% set cw = cert_warning() %}
+{% if cw %}<p class="card warn" role="alert"><b>Certificate:</b> {{ cw }}</p>{% endif %}
 {% if msg %}<p class="card">{{ msg }}</p>{% endif %}
 {% block content %}{% endblock %}
 {% endblock %}

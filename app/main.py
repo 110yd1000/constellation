@@ -7,6 +7,7 @@ import os
 import secrets
 import sqlite3
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -129,6 +130,42 @@ def pending_hint(username: str, password: str) -> str:
         except Exception:
             return ""
     return ""
+
+
+_cert_cache: dict = {}
+
+
+def cert_warning() -> str:
+    """Admin banner text when the HTTPS certificate for PUBLIC_URL is close to expiry, expired or
+    unreadable; empty otherwise. Renewal needs internet access, so a long LTE outage can let it lapse."""
+    s = config.S
+    if not s.public_url:
+        return ""
+    host = s.public_url.split("://", 1)[1]
+    try:
+        key = (s.cert_file, os.stat(s.cert_file).st_mtime_ns)
+        if _cert_cache.get("key") != key:
+            from cryptography import x509
+            with open(s.cert_file, "rb") as f:
+                cert = x509.load_pem_x509_certificate(f.read())  # first certificate = the site's own
+            _cert_cache.update(key=key, not_after=cert.not_valid_after_utc)
+        not_after = _cert_cache["not_after"]
+    except (OSError, ValueError):
+        return (f"Cannot read the HTTPS certificate for {host} ({s.cert_file}), so its expiry date is unknown. "
+                "Check that deploy/https-setup.sh has run.")
+    left = not_after - datetime.now(timezone.utc)
+    date = not_after.strftime("%d %b %Y")
+    if left.total_seconds() <= 0:
+        return (f"The HTTPS certificate for {host} expired on {date}. Phones now show a security warning "
+                "on the login page. Give the portal machine internet access and run: certbot renew")
+    if left.days < s.cert_warn_days:
+        when = "today" if left.days == 0 else f"in {left.days} day{'s' if left.days != 1 else ''}"
+        return (f"The HTTPS certificate for {host} expires {when} ({date}). Renewal is automatic but needs "
+                "internet access on the portal machine; check it with: certbot renew --dry-run")
+    return ""
+
+
+templates.env.globals["cert_warning"] = cert_warning
 
 
 def render(request: Request, name: str, status: int = 200, **ctx):

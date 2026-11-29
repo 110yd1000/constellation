@@ -44,7 +44,8 @@ cat > "$HOOK" <<HOOKEOF
 set -e
 LIVE="\${RENEWED_LINEAGE:-/etc/letsencrypt/live/$HOST}"
 case "\$LIVE" in */$HOST) ;; *) exit 0 ;; esac
-install -d -m 750 -o root -g caddy /etc/caddy/certs
+# 755: the portal reads the (public) certificate to warn admins before it expires; the key stays 640
+install -d -m 755 -o root -g caddy /etc/caddy/certs
 install -m 644 -o root -g caddy "\$LIVE/fullchain.pem" /etc/caddy/certs/portal.crt
 install -m 640 -o root -g caddy "\$LIVE/privkey.pem" /etc/caddy/certs/portal.key
 systemctl reload caddy 2>/dev/null || systemctl restart caddy
