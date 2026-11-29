@@ -47,6 +47,14 @@ the internet; LXC 103 needs only outbound HTTPS (over the LTE link) to Let's Enc
 4. Optional: add the same A record at Cloudflare (DNS only, not proxied) so admins on Tailscale
    can use the name too. Check renewal with `certbot renew --dry-run`.
 
+**Renewal needs internet.** Phones check the certificate offline, and the router answers the name
+locally, so the login pages stay secure with the LTE link down. Renewal is the one online step:
+certbot tries twice a day and renews with about 30 days left, so an outage longer than that can let
+the certificate expire, and phones then show a security warning at login. The admin pages show a
+banner when fewer than 21 days remain (`CERT_WARN_DAYS`), when the certificate has expired, or when
+the portal cannot read it (`CERT_FILE`, default `/etc/caddy/certs/portal.crt`). Installs set up
+before this banner existed: run `https-setup.sh` once more so the portal can read that folder.
+
 How it fits together on LXC 103: Caddy listens on port 80 (the router's fallback, FreeRADIUS calls,
 the CA download) and on 443 for `portal.webmart.one`; the app listens only on `127.0.0.1:8080`.
 On plain HTTP the portal redirects the login, sign-up, welcome and admin pages to HTTPS. The
@@ -97,7 +105,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 65 tests, no network needed |
+| `tests/` | 72 tests, no network needed |
 
 ## Addresses
 
