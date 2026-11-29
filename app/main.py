@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import Body, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -67,17 +67,53 @@ app.add_middleware(SessionMiddleware, secret_key=config.S.session_secret or "uns
                    same_site="lax", https_only=config.S.cookie_secure, max_age=3600, session_cookie="portal_session")
 
 
+HTTPS_GET = ("/", "/signup", "/welcome", "/ca")
+HTTPS_POST = {"/login": "/", "/guest": "/", "/signup": "/signup"}
+
+
+@app.middleware("http")
+async def https_only_pages(request: Request, call_next):
+    """With PUBLIC_URL set, the pages that carry passwords are only served over HTTPS.
+    /internal (FreeRADIUS), /healthz and /ca.crt keep working on plain HTTP."""
+    pub = config.S.public_url
+    if pub and not is_https(request):
+        path, method = request.url.path, request.method
+        if method in ("GET", "HEAD") and (path in HTTPS_GET or path.startswith(("/signup/", "/admin", "/member"))):
+            query = ("?" + request.url.query) if request.url.query else ""
+            return RedirectResponse(pub + path + query, status_code=302)
+        if method == "POST" and (path in HTTPS_POST or path.startswith(("/admin", "/member"))):
+            back = HTTPS_POST.get(path, "/member" if path.startswith("/member") else "/admin/login")
+            return RedirectResponse(pub + back, status_code=303)
+    return await call_next(request)
+
+
 # ---- helpers ---------------------------------------------------------------------------
 
+def trusted_proxies() -> set:
+    """The local Caddy (127.0.0.1) plus TRUSTED_PROXIES (Caddy in LXC 101)."""
+    return {"127.0.0.1", *config.S.trusted_proxies}
+
+
 def ip_of(request: Request) -> str:
-    """The client's address. Behind Caddy (a trusted proxy) use the last X-Forwarded-For entry,
-    which is the address Caddy itself saw; anything the client put before it is ignored."""
+    """The client's address. Behind trusted proxies (the local Caddy, and Caddy in LXC 101 in front
+    of it) walk X-Forwarded-For from the right and take the first address that is not one of them.
+    Entries further left were written by the client and are ignored, so they cannot be spoofed."""
     peer = request.client.host if request.client else ""
-    if peer in config.S.trusted_proxies:
-        forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
-        if forwarded:
-            return forwarded
-    return peer
+    trusted = trusted_proxies()
+    if peer not in trusted:
+        return peer
+    hops = [h.strip() for h in request.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+    for hop in reversed(hops):
+        if hop not in trusted:
+            return hop
+    return hops[0] if hops else peer
+
+
+def is_https(request: Request) -> bool:
+    """True when the browser's connection was HTTPS: a trusted proxy says so."""
+    peer = request.client.host if request.client else ""
+    proto = request.headers.get("x-forwarded-proto", "").split(",")[-1].strip().lower()
+    return peer in trusted_proxies() and proto == "https"
 
 
 def pending_hint(username: str, password: str) -> str:
@@ -113,15 +149,23 @@ def issue_token(username: str, tier: str, mac: str) -> str:
 
 
 def handoff(request: Request, username: str, token: str, tier: str):
-    landing = S.landing_guest
+    """Pass the one-time token to the router. From an HTTPS page this is a plain link (GET):
+    browsers warn before submitting a form from HTTPS to the router's HTTP address, but not
+    before following a link. The token is single-use, bound to the MAC and valid for 60 seconds.
+    Members then land on their dashboard with a separate one-use ticket; guests on /welcome."""
+    s = config.S
+    landing = s.landing_guest
     if tier != "guest":
         ticket = sec.new_token()
         now = db.now()
         with db.conn() as c:
             c.execute("INSERT INTO member_tickets(token_hash, username, created_at, expires_at) VALUES(?,?,?,?)",
                       (sec.hash_token(ticket), username, now, now + 90))
-        landing = S.member_portal_url.rstrip("/") + "/member/claim?ticket=" + quote(ticket)
-    return render(request, "handoff.html", action=config.S.hotspot_login_url,
+        landing = s.member_portal_url.rstrip("/") + "/member/claim?ticket=" + quote(ticket)
+    url = ""
+    if s.handoff_method == "get":
+        url = s.hotspot_login_url + "?" + urlencode({"username": username, "password": token, "dst": landing})
+    return render(request, "handoff.html", action=s.hotspot_login_url, url=url,
                   username=username, token=token, landing=landing)
 
 
@@ -293,7 +337,20 @@ def signup_status(request: Request, sid: str):
 
 @app.get("/ca", response_class=HTMLResponse)
 def ca_page(request: Request):
-    return render(request, "ca.html")
+    return render(request, "ca.html", ca_url=config.base_url(config.S) + "/ca")
+
+
+@app.get("/welcome", response_class=HTMLResponse)
+def welcome(request: Request):
+    """Where the router sends people after login. Served by the portal itself, so it opens
+    without a certificate warning even before the network's CA certificate is installed."""
+    with db.conn() as c:
+        row = c.execute("SELECT username, tier FROM sessions WHERE ip=? AND stop_at IS NULL AND updated_at>? "
+                        "ORDER BY updated_at DESC LIMIT 1", (ip_of(request), db.now() - 3600)).fetchone()
+    s = config.S
+    return render(request, "welcome.html", who=row["username"] if row else "", tier=row["tier"] if row else "",
+                  dashboard_url=s.member_portal_url + "/member", ca_url=config.base_url(s) + "/ca",
+                  welcome_url=config.base_url(s) + "/welcome", guest_hours=f"{s.guest_seconds / 3600:g}")
 
 
 @app.get("/ca.crt")
@@ -391,8 +448,7 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
 
 def _member_user(request: Request, csrf=None):
     """Validate the HTTPS portal session and re-check current LLDAP membership."""
-    peer = request.client.host if request.client else ""
-    if config.S.admin_via_proxy and peer not in config.S.trusted_proxies:
+    if config.S.admin_via_proxy and not is_https(request):
         return None, None, notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
     username = request.session.get("member")
     if not username:
@@ -411,8 +467,7 @@ def _member_user(request: Request, csrf=None):
 
 @app.get("/member/claim")
 def member_claim(request: Request, ticket: str = ""):
-    peer = request.client.host if request.client else ""
-    if config.S.admin_via_proxy and peer not in config.S.trusted_proxies:
+    if config.S.admin_via_proxy and not is_https(request):
         return notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
     if not ticket or len(ticket) > 128:
         return notice(request, "Invalid sign-in", "Return to the Wi-Fi login page and sign in again.", 400)
@@ -490,9 +545,8 @@ def member_logout(request: Request, csrf: str = Form("")):
 # ---- admin pages -----------------------------------------------------------------------
 
 def admin_ip_ok(request: Request) -> bool:
-    peer = request.client.host if request.client else ""
-    if config.S.admin_via_proxy and peer not in config.S.trusted_proxies:
-        return False  # plain HTTP straight to the portal: admin pages only through Caddy (HTTPS)
+    if config.S.admin_via_proxy and not is_https(request):
+        return False  # plain HTTP: admin pages only over HTTPS through Caddy
     try:
         addr = ipaddress.ip_address(ip_of(request))
     except ValueError:

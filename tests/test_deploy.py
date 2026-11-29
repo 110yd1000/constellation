@@ -10,7 +10,7 @@ from app import config
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPLOY = ROOT / "deploy"
-TEMPLATES = ["hotspot-login.html", "mikrotik-hotspot.rsc", "Caddyfile-portal.snippet"]
+TEMPLATES = ["hotspot-login.html", "mikrotik-hotspot.rsc", "Caddyfile-portal.snippet", "Caddyfile-lxc103"]
 DESIGN_IP = re.compile(r"\b10\.20\.0\.(21|31)\b")
 
 
@@ -105,3 +105,83 @@ def test_bad_trusted_proxy_is_refused(monkeypatch):
     monkeypatch.setenv("TRUSTED_PROXIES", "caddy.media.lan")
     with pytest.raises(ValueError):
         config.load()
+
+
+# ---- HTTPS for the public portal name (Caddy on LXC 103)
+
+def render_with(tmp_path, cert=False, **values):
+    values = {"PORTAL_ADDRESS": "10.0.0.5", "RADIUS_CLIENT_IP": "10.0.0.6", **values}
+    certs = tmp_path / "certs"
+    certs.mkdir(exist_ok=True)
+    if cert:
+        (certs / "portal.crt").write_text("x")
+        (certs / "portal.key").write_text("x")
+    r = subprocess.run(["bash", str(DEPLOY / "render.sh"), str(write_env(tmp_path, **values)), str(tmp_path / "out")],
+                       capture_output=True, text=True, env={**os.environ, "CERT_DIR": str(certs)})
+    return r, (lambda name: (tmp_path / "out" / name).read_text())
+
+
+def test_without_public_url_phones_use_plain_address(tmp_path):
+    r, out = render_with(tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "url=http://10.0.0.5/?mac=" in out("hotspot-login.html")
+    caddy = out("Caddyfile-lxc103")
+    assert "reverse_proxy 127.0.0.1:8080" in caddy and "https://" not in caddy and "trusted_proxies" not in caddy
+    assert ':local publicHost ""' in out("mikrotik-hotspot.rsc")
+
+
+def test_public_url_with_certificate_adds_https_site(tmp_path):
+    r, out = render_with(tmp_path, cert=True, PUBLIC_URL="https://portal.webmart.one/",
+                         TRUSTED_PROXIES="127.0.0.1, 10.0.0.11")
+    assert r.returncode == 0, r.stderr
+    caddy = out("Caddyfile-lxc103")
+    certs = tmp_path / "certs"
+    assert "https://portal.webmart.one {" in caddy
+    assert f"tls {certs}/portal.crt {certs}/portal.key" in caddy
+    assert "trusted_proxies static 10.0.0.11\n" in caddy and "#BEGIN" not in caddy
+    assert "url=https://portal.webmart.one/?mac=$(mac-esc)" in out("hotspot-login.html")
+    assert ':local publicHost "portal.webmart.one"' in out("mikrotik-hotspot.rsc")
+    assert "no certificate" not in r.stdout
+
+
+def test_public_url_without_certificate_stays_on_http(tmp_path):
+    r, out = render_with(tmp_path, PUBLIC_URL="https://portal.webmart.one")
+    assert r.returncode == 0, r.stderr
+    assert "https://" not in out("Caddyfile-lxc103")
+    assert "no certificate" in r.stdout and "https-setup.sh" in r.stdout
+
+
+@pytest.mark.parametrize("bad", ["http://portal.webmart.one", "portal.webmart.one", "https://a b", "https://x|y"])
+def test_bad_public_url_is_refused(tmp_path, bad):
+    r, _ = render_with(tmp_path, PUBLIC_URL=bad)
+    assert r.returncode != 0 and "PUBLIC_URL" in r.stderr
+
+
+def test_bad_upstream_proxy_is_refused(tmp_path):
+    r, _ = render_with(tmp_path, TRUSTED_PROXIES="caddy.media.lan")
+    assert r.returncode != 0 and "TRUSTED_PROXIES" in r.stderr
+
+
+def test_caddy_apply_installs_caddyfile(tmp_path):
+    root = tmp_path / "root"
+    (root / "etc/portal").mkdir(parents=True)
+    (root / "etc/caddy").mkdir(parents=True)
+    (root / "etc/caddy/Caddyfile").write_text(":80 { respond \"package sample\" }\n")
+    write_env(root / "etc/portal", PORTAL_ADDRESS="10.0.0.5", RADIUS_CLIENT_IP="10.0.0.6",
+              PUBLIC_URL="https://portal.webmart.one")
+    env = {**os.environ, "DESTROOT": str(root), "SKIP_SYSTEMD": "1"}
+    env.pop("CERT_DIR", None)
+    run = lambda: subprocess.run(["bash", str(DEPLOY / "caddy-apply.sh")], capture_output=True, text=True, env=env)
+    r = run()
+    assert r.returncode == 0, r.stderr
+    assert "plain HTTP" in r.stdout
+    assert "package sample" in (root / "etc/caddy/Caddyfile.orig").read_text()
+    assert "reverse_proxy 127.0.0.1:8080" in (root / "etc/caddy/Caddyfile").read_text()
+    certs = root / "etc/caddy/certs"
+    certs.mkdir()
+    (certs / "portal.crt").write_text("x")
+    (certs / "portal.key").write_text("x")
+    r = run()
+    assert r.returncode == 0, r.stderr
+    assert "HTTPS for https://portal.webmart.one" in r.stdout
+    assert "package sample" in (root / "etc/caddy/Caddyfile.orig").read_text()  # backup kept, not overwritten

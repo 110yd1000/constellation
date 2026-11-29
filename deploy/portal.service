@@ -8,9 +8,9 @@ User=portal
 Group=portal
 WorkingDirectory=/opt/portal
 EnvironmentFile=/etc/portal/portal.env
-ExecStart=/opt/portal/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 80 --no-server-header --no-access-log
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+# Only Caddy on this machine talks to the app; Caddy serves ports 80 and 443.
+ExecStart=/opt/portal/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8080 --no-server-header --no-access-log
+CapabilityBoundingSet=
 NoNewPrivileges=true
 Restart=on-failure
 RestartSec=3

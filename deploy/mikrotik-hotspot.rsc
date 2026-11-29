@@ -4,6 +4,7 @@
 #   /ip hotspot print ; /ip hotspot profile print
 :local portal "@PORTAL_ADDRESS@"
 :local radius "@RADIUS_CLIENT_IP@"
+:local publicHost "@PUBLIC_HOST@"
 :local secret "CHANGE-ME-same-as-clients.conf-in-LXC-102"
 :local hsprofile "hsprof1"
 :local sharedMember 4
@@ -21,8 +22,10 @@ add name=member   shared-users=$sharedMember
 add name=internet shared-users=$sharedMember
 add name=admin    shared-users=$sharedMember
 
-# 3. Before login, clients may reach only the portal (HTTP login, sign-up and /ca pages).
+# 3. Before login, clients may reach only the portal (HTTP and HTTPS login, sign-up and /ca pages).
 /ip hotspot walled-garden ip add dst-address=$portal action=accept comment="media portal"
+#    The portal's public HTTPS name answers with its LAN address here, so phones reach it before login.
+:if ([:len $publicHost] > 0) do={ /ip dns static add name=$publicHost address=$portal comment="media portal" }
 
 # 4. Let the router accept the portal's REST disconnect calls (Sessions page, Suspend).
 #    Create the API user with only the rights it needs, then put its password in portal.env (ROUTER_PASS).

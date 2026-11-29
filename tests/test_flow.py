@@ -139,7 +139,7 @@ def test_user_without_group_is_refused(client, monkeypatch):
 def test_guest_flow_and_daily_limit(client, monkeypatch):
     fake_dir(monkeypatch)
     r = client.post("/guest", data={"mac": MAC})
-    assert r.status_code == 200 and "https://guest.media.lan" in r.text
+    assert r.status_code == 200 and "http://10.20.0.31/welcome" in r.text
     tok = token_from(r.text)
     user = re.search(r'name="username" value="([^"]+)"', r.text).group(1)
     assert user.startswith("guest-")
@@ -394,7 +394,8 @@ def test_admin_pages_only_through_caddy(client, monkeypatch):
     client.test_ip = "10.20.1.2"  # an allowed admin device...
     assert client.get("/admin/login").status_code == 403  # ...but not coming through Caddy
     monkeypatch.setattr(config.S, "trusted_proxies", ["testclient"])  # TestClient's peer name
-    assert client.get("/admin/login").status_code == 200
+    assert client.get("/admin/login").status_code == 403  # through a proxy, but plain HTTP
+    assert client.get("/admin/login", headers={"x-forwarded-proto": "https"}).status_code == 200
 
 
 def test_session_cookie_is_https_only():
@@ -530,7 +531,7 @@ def test_member_dashboard_rechecks_directory_and_can_disconnect_own_device(clien
 
 def test_guest_handoff_does_not_create_member_ticket(client):
     r = client.post("/guest", data={"mac": MAC})
-    assert r.status_code == 200 and "guest.media.lan" in r.text
+    assert r.status_code == 200 and "http://10.20.0.31/welcome" in r.text
     with db.conn() as c:
         assert c.execute("SELECT COUNT(*) FROM member_tickets").fetchone()[0] == 0
 

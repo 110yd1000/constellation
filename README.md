@@ -16,10 +16,64 @@ Then, in this order:
 2. Follow `deploy/lldap-portal-account.md`.
 3. On LXC 102 run the `freeradius-switch.sh` command that `install.sh` printed, first with
    `SKIP_RESTART=1` in front (checks only), then again without it to apply.
-4. Apply `/etc/portal/generated/mikrotik-hotspot.rsc` on the router, upload
+4. Turn on HTTPS for the login pages (see below). Do this before step 5 on an open Wi-Fi network,
+   or passwords cross the air unencrypted.
+5. Apply `/etc/portal/generated/mikrotik-hotspot.rsc` on the router, upload
    `/etc/portal/generated/hotspot-login.html` as `hotspot/login.html`, and add
-   `/etc/portal/generated/Caddyfile-portal.snippet` to Caddy.
-5. Test: one guest login, one sign-up and approval, one admin disconnect, then the offline test.
+   `/etc/portal/generated/Caddyfile-portal.snippet` to Caddy in LXC 101.
+6. Test: one guest login, one sign-up and approval, one admin disconnect, then the offline test.
+   Also check the two items under "Check on the real hardware".
+
+## HTTPS for the login pages
+
+The Wi-Fi is open, so the login and sign-up pages must use HTTPS with a certificate that phones
+trust without installing anything. The portal uses a free Let's Encrypt certificate for
+`portal.webmart.one`, proven through a DNS record at Cloudflare. Nothing has to be reachable from
+the internet; LXC 103 needs only outbound HTTPS (over the LTE link) to Let's Encrypt and Cloudflare.
+
+1. At Cloudflare, create an API token with **Zone > DNS > Edit** on the `webmart.one` zone only.
+2. On LXC 103, as root:
+
+        PUBLIC_URL=https://portal.webmart.one CF_API_TOKEN=<token> LE_EMAIL=<your email> \
+            bash deploy/https-setup.sh
+
+   It installs certbot, gets the certificate, sets up automatic renewal (`certbot.timer`, with a hook
+   that copies the new certificate to Caddy and reloads it), and only then writes `PUBLIC_URL` to
+   `portal.env`, so phones are never sent to an HTTPS address that cannot open yet. The token is
+   stored in `/etc/letsencrypt/cloudflare-portal.ini` (readable by root only) and nowhere else.
+3. Apply the regenerated router files (step 5 above). The router script adds a local DNS entry
+   `portal.webmart.one -> PORTAL_ADDRESS`, and the redirect page now sends phones to
+   `https://portal.webmart.one/`.
+4. Optional: add the same A record at Cloudflare (DNS only, not proxied) so admins on Tailscale
+   can use the name too. Check renewal with `certbot renew --dry-run`.
+
+How it fits together on LXC 103: Caddy listens on port 80 (the router's fallback, FreeRADIUS calls,
+the CA download) and on 443 for `portal.webmart.one`; the app listens only on `127.0.0.1:8080`.
+On plain HTTP the portal redirects the login, sign-up, welcome and admin pages to HTTPS. The
+one-time login token is handed to the router (`http://10.20.1.1/login`, which only the router
+can serve) as a link rather than a form, so phones show no "insecure form" warning; it is valid
+once, for 60 seconds, and only for that phone's MAC address.
+
+After login, members land on their dashboard (see "Member portal" below) and guests on
+`https://portal.webmart.one/welcome`, which confirms they are online and explains how to install
+the CA certificate from a real browser (the Wi-Fi sign-in window cannot install it).
+
+## Check on the real hardware
+
+- **Router login by link.** The handoff uses a GET request to the router's login page. If the router
+  refuses it, set `HANDOFF_METHOD=post` in `portal.env` and restart the portal (phones then show a
+  one-time "send anyway" warning).
+- **Phones with private DNS.** The name `portal.webmart.one` is answered by the router. Check one
+  Android phone with Private DNS set to a hostname and one iPhone; if either cannot open the page,
+  add the Cloudflare A record from step 4.
+
+## Upgrading an existing install
+
+Run `bash deploy/install.sh` again. It stops the portal, installs Caddy, moves the app to
+`127.0.0.1:8080`, writes `/etc/caddy/Caddyfile` (the package's sample is kept as
+`Caddyfile.orig`), and clears the old `LANDING_MEMBER`/`LANDING_GUEST` values
+(`https://test.media.lan`, `https://guest.media.lan`) and the default `MEMBER_PORTAL_URL`, so
+guests land on the welcome page and members on the dashboard at the HTTPS name. Then run `https-setup.sh`.
 
 ## What is in the package
 
@@ -30,17 +84,20 @@ Then, in this order:
 | `app/services.py` | Staged approval of sign-ups, hourly clean-up |
 | `app/routeros.py` | Optional router REST call to disconnect a session |
 | `app/db.py`, `security.py`, `config.py` | SQLite schema, validation and limits, settings |
-| `app/templates/` | Login, admin and member pages (no external files) |
-| `deploy/install.sh` | Installs the app, creates the settings file with new secrets, runs `render.sh` |
+| `app/templates/` | Login, admin and member pages (no external files, so they work before login) |
+| `deploy/install.sh` | Installs the app and Caddy, creates the settings file with new secrets, runs `caddy-apply.sh` |
+| `deploy/https-setup.sh` | Gets the Let's Encrypt certificate through Cloudflare DNS and switches the portal to HTTPS |
+| `deploy/caddy-apply.sh` | Writes `/etc/caddy/Caddyfile` on LXC 103 from `portal.env` and reloads Caddy |
 | `deploy/render.sh` | Fills the router and Caddy templates from `portal.env` into `/etc/portal/generated/` |
 | `deploy/portal.env.example` | Every setting, with the values from the design. The only place to set addresses |
-| `deploy/portal.service` | systemd unit (listens on port 80) |
+| `deploy/portal.service` | systemd unit (listens on `127.0.0.1:8080`, behind Caddy) |
 | `deploy/freeradius-switch.sh` | Switches FreeRADIUS from test users to the portal |
 | `deploy/freeradius-rest`, `freeradius-site-media` | FreeRADIUS module and site used by that script |
-| `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy |
+| `deploy/Caddyfile-lxc103` | Template: Caddy on the portal machine (port 80, and HTTPS once there is a certificate) |
+| `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 45 tests, no network needed |
+| `tests/` | 65 tests, no network needed |
 
 ## Addresses
 
@@ -50,13 +107,13 @@ never trusts a machine by accident on a different network. The router redirect p
 script and the Caddy snippet are templates; `install.sh` (or `bash deploy/render.sh` after a change)
 writes copies with your addresses to `/etc/portal/generated/`.
 
-The router sends phones to the portal by IP address on purpose: before login, a phone may use
-its own encrypted DNS and fail to resolve local names, while an IP always works and is easy to
-allow in the walled garden.
+Until HTTPS is set up, the router sends phones to the portal by IP address. Once `PUBLIC_URL` is set,
+it sends them to that name instead, which the router itself resolves to `PORTAL_ADDRESS`; the
+walled garden allows the portal's IP, so HTTPS works before login.
 
 ## Admin access
 
-Admin pages open only at **https://portal.media.lan/admin** (through Caddy). Requests sent
+Admin pages open only over HTTPS: **https://portal.webmart.one/admin** once HTTPS is set up, or **https://portal.media.lan/admin** through Caddy in LXC 101. Requests sent
 straight to the portal address (`http://<PORTAL_ADDRESS>/admin`) are refused, and the admin session cookie is sent
 only over HTTPS (`ADMIN_VIA_PROXY=1`, `COOKIE_SECURE=1` in `portal.env`).
 
@@ -71,8 +128,8 @@ once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at th
 
 ## Member portal (Phase 5)
 
-After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests continue to use the separate guest landing page.
+After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests land on the portal's own welcome page (`/welcome`).
 
-Set `MEMBER_PORTAL_URL=https://portal.media.lan` in `/etc/portal/portal.env`. Optional `JELLYFIN_URL`, `IMMICH_URL`, `NAVIDROME_URL`, `NEXTCLOUD_URL` and `KAVITA_URL` values publish those links on the member page; blank values stay hidden. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
+`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `IMMICH_URL`, `NAVIDROME_URL`, `NEXTCLOUD_URL` and `KAVITA_URL` values publish those links on the member page; blank values stay hidden. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
 
 The dashboard lists live RADIUS-accounted sessions and can request a disconnect for a member's own device through the existing RouterOS integration. This requires `ROUTER_URL` and `ROUTER_PASS` to be configured. Session counters and disconnect state depend on timely RADIUS accounting from the router.

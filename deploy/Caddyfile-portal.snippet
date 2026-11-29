@@ -1,8 +1,8 @@
 # Template: install.sh writes the filled-in copy to /etc/portal/generated/Caddyfile-portal.snippet
 # Add that copy to /etc/caddy/Caddyfile in LXC 101, below the (members) snippet from phase 3.
-# Gives the admin and member pages HTTPS. The captive login remains on the portal IP over HTTP.
-# (The login, guest and sign-up pages stay on plain HTTP at http://@PORTAL_ADDRESS@ because
-#  clients cannot reach the HTTPS sites until they have logged in.)
+# Gives the admin and member pages HTTPS with the media CA. The login, guest and sign-up pages are
+# not served here: phones cannot reach this name before login. Once deploy/https-setup.sh has run,
+# they use https://<PUBLIC_URL> on the portal itself, with a publicly trusted certificate.
 
 https://portal.media.lan {
     import members
