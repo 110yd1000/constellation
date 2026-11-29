@@ -463,6 +463,7 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
     user = str(attr(body, "User-Name")).lower()
     mac = sec.norm_mac(str(attr(body, "Calling-Station-Id")))
     ip = str(attr(body, "Framed-IP-Address"))
+    # RADIUS counts from the router port: Input = sent by the device (upload), Output = to it (download)
     bin_, bout = _octets(body, "Acct-Input-Octets", "Acct-Input-Gigawords"), \
         _octets(body, "Acct-Output-Octets", "Acct-Output-Gigawords")
     t = db.now()
@@ -482,6 +483,16 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
 
 
 # ---- member dashboard ------------------------------------------------------------------
+# The member page and the admin pages share one session cookie (same host), so each side only
+# ever adds or removes its own keys: signing in or out of one must not end the other.
+MEMBER_KEYS = ("member", "member_csrf")
+ADMIN_KEYS = ("admin", "csrf")
+
+
+def end_session(request: Request, keys: tuple) -> None:
+    for k in keys:
+        request.session.pop(k, None)
+
 
 def _member_user(request: Request, csrf=None):
     """Validate the HTTPS portal session and re-check current LLDAP membership."""
@@ -497,7 +508,7 @@ def _member_user(request: Request, csrf=None):
     except directory.DirectoryError:
         return None, None, notice(request, "Account service unavailable", "Please try again shortly.", 503)
     if not ({"media_members", "media_admin"} & groups):
-        request.session.clear()
+        end_session(request, MEMBER_KEYS)
         return None, None, notice(request, "Access withdrawn", "This account no longer has member access.", 403)
     return username, groups, None
 
@@ -525,7 +536,7 @@ def member_claim(request: Request, ticket: str = ""):
                             (hashed, db.now())).fetchone()
     if not claimed:
         return notice(request, "Sign-in already used", "Return to the Wi-Fi login page and sign in again.", 401)
-    request.session.clear()
+    end_session(request, MEMBER_KEYS)
     request.session.update({"member": claimed["username"], "member_csrf": secrets.token_urlsafe(24)})
     return RedirectResponse("/member", status_code=303)
 
@@ -575,7 +586,7 @@ def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form(""
 def member_logout(request: Request, csrf: str = Form("")):
     if not sec.eq(csrf, request.session.get("member_csrf", "")):
         return notice(request, "Page expired", "Reload the page and try again.", 403)
-    request.session.clear()
+    end_session(request, MEMBER_KEYS)
     return RedirectResponse("/", status_code=303)
 
 
@@ -630,7 +641,7 @@ def admin_login(request: Request, username: str = Form(""), password: str = Form
         with db.conn() as c:
             db.audit(c, ip_of(request), "admin-login-failed", u)
         return render(request, "admin_login.html", 401, error="Wrong username or password, or not an admin.")
-    request.session.clear()
+    end_session(request, ADMIN_KEYS)
     request.session.update({"admin": u, "csrf": secrets.token_urlsafe(16)})
     with db.conn() as c:
         db.audit(c, u, "admin-login", "", ip_of(request))
@@ -639,7 +650,7 @@ def admin_login(request: Request, username: str = Form(""), password: str = Form
 
 @app.get("/admin/logout")
 def admin_logout(request: Request):
-    request.session.clear()
+    end_session(request, ADMIN_KEYS)
     return RedirectResponse("/", status_code=303)
 
 

@@ -105,7 +105,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 72 tests, no network needed |
+| `tests/` | 74 tests, no network needed |
 
 ## Addresses
 
