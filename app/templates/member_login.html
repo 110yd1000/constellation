@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Member sign-in · Media LAN{% endblock %}
+{% block body %}
+<h1>Member sign-in</h1>
+<div class="card">
+  {% if signed_out %}<p class="ok">You are signed out. Your Wi-Fi connection is not affected.</p>{% endif %}
+  {% if error %}<p class="err">{{ error }}</p>{% endif %}
+  <p class="mut">Already connected to the Wi-Fi? Sign in here to see your apps and devices.</p>
+  <form method="post" action="/member/login">
+    <label for="u">Username</label>
+    <input id="u" type="text" name="username" autocapitalize="none" autocomplete="username" required>
+    <label for="p">Password</label>
+    <input id="p" type="password" name="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button>
+  </form>
+</div>
+{% endblock %}

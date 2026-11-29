@@ -172,8 +172,16 @@ def render(request: Request, name: str, status: int = 200, **ctx):
     return templates.TemplateResponse(request, name, ctx, status_code=status)
 
 
-def notice(request: Request, title: str, text: str, status: int = 200):
-    return render(request, "notice.html", status, title=title, text=text)
+def notice(request: Request, title: str, text: str, status: int = 200, back: str = "/"):
+    return render(request, "notice.html", status, title=title, text=text, back=back)
+
+
+def member_notice(request: Request, title: str, text: str, status: int = 200):
+    return notice(request, title, text, status, back="/member/login")
+
+
+def admin_notice(request: Request, title: str, text: str, status: int = 200):
+    return notice(request, title, text, status, back="/admin/login")
 
 
 def issue_token(username: str, tier: str, mac: str) -> str:
@@ -497,45 +505,45 @@ def end_session(request: Request, keys: tuple) -> None:
 def _member_user(request: Request, csrf=None):
     """Validate the HTTPS portal session and re-check current LLDAP membership."""
     if config.S.admin_via_proxy and not is_https(request):
-        return None, None, notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
+        return None, None, member_notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
     username = request.session.get("member")
     if not username:
-        return None, None, RedirectResponse("/", status_code=303)
+        return None, None, RedirectResponse("/member/login", status_code=303)
     if csrf is not None and not sec.eq(csrf, request.session.get("member_csrf", "")):
-        return None, None, notice(request, "Page expired", "Reload the page and try again.", 403)
+        return None, None, member_notice(request, "Page expired", "Reload the page and try again.", 403)
     try:
         groups = directory.groups_of(username)
     except directory.DirectoryError:
-        return None, None, notice(request, "Account service unavailable", "Please try again shortly.", 503)
+        return None, None, member_notice(request, "Account service unavailable", "Please try again shortly.", 503)
     if not ({"media_members", "media_admin"} & groups):
         end_session(request, MEMBER_KEYS)
-        return None, None, notice(request, "Access withdrawn", "This account no longer has member access.", 403)
+        return None, None, member_notice(request, "Access withdrawn", "This account no longer has member access.", 403)
     return username, groups, None
 
 
 @app.get("/member/claim")
 def member_claim(request: Request, ticket: str = ""):
     if config.S.admin_via_proxy and not is_https(request):
-        return notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
+        return member_notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
     if not ticket or len(ticket) > 128:
-        return notice(request, "Invalid sign-in", "Return to the Wi-Fi login page and sign in again.", 400)
+        return member_notice(request, "Invalid sign-in", "Sign in on the member page instead.", 400)
     hashed = sec.hash_token(ticket)
     with db.conn() as c:
         row = c.execute("SELECT username FROM member_tickets WHERE token_hash=? AND expires_at>=?",
                         (hashed, db.now())).fetchone()
     if not row:
-        return notice(request, "Sign-in expired", "Return to the Wi-Fi login page and sign in again.", 401)
+        return member_notice(request, "Sign-in expired", "Sign in on the member page instead.", 401)
     try:
         groups = directory.groups_of(row["username"])
     except directory.DirectoryError:
-        return notice(request, "Account service unavailable", "Please try again shortly.", 503)
+        return member_notice(request, "Account service unavailable", "Please try again shortly.", 503)
     if not ({"media_members", "media_admin"} & groups):
-        return notice(request, "Access withdrawn", "This account no longer has member access.", 403)
+        return member_notice(request, "Access withdrawn", "This account no longer has member access.", 403)
     with db.conn() as c:
         claimed = c.execute("DELETE FROM member_tickets WHERE token_hash=? AND expires_at>=? RETURNING username",
                             (hashed, db.now())).fetchone()
     if not claimed:
-        return notice(request, "Sign-in already used", "Return to the Wi-Fi login page and sign in again.", 401)
+        return member_notice(request, "Sign-in already used", "Sign in on the member page instead.", 401)
     end_session(request, MEMBER_KEYS)
     request.session.update({"member": claimed["username"], "member_csrf": secrets.token_urlsafe(24)})
     return RedirectResponse("/member", status_code=303)
@@ -557,23 +565,27 @@ def member_dashboard(request: Request):
         ("Kavita", S.kavita_url),
     ]
     available = [{"name": name, "url": url} for name, url in services_list if url]
+    here = ip_of(request)
     return render(request, "member_dashboard.html", username=username, groups=groups,
-                  csrf=request.session["member_csrf"], sessions=sessions, services=available)
+                  csrf=request.session["member_csrf"], sessions=sessions, services=available, here=here)
 
 
 @app.post("/member/sessions/disconnect")
-def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form("")):
+def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form(""), confirm: str = Form("")):
     username, groups, resp = _member_user(request, csrf)
     if resp:
         return resp
     mac = sec.norm_mac(mac)
     if not mac:
-        return notice(request, "Invalid device", "The device address is invalid.", 400)
+        return member_notice(request, "Invalid device", "The device address is invalid.", 400)
     with db.conn() as c:
-        own = c.execute("SELECT 1 FROM sessions WHERE username=? AND mac=? AND stop_at IS NULL "
-                        "AND updated_at>?", (username, mac, db.now() - 7200)).fetchone()
+        own = c.execute("SELECT ip FROM sessions WHERE username=? AND mac=? AND stop_at IS NULL "
+                        "AND updated_at>?", (username, mac, db.now() - 7200)).fetchall()
     if not own:
-        return notice(request, "Device not found", "That device has no current session on your account.", 404)
+        return member_notice(request, "Device not found", "That device has no current session on your account.", 404)
+    if confirm != "1" and any(r["ip"] == ip_of(request) for r in own):
+        # the phone in your hand: disconnecting it ends its Wi-Fi access, so ask first
+        return render(request, "member_confirm.html", csrf=request.session["member_csrf"], mac=mac)
     try:
         removed = routeros.kick(username, mac)
         msg = f"Disconnected {removed} device session(s)." if removed else "The router no longer shows that device as connected."
@@ -585,9 +597,54 @@ def member_disconnect(request: Request, csrf: str = Form(""), mac: str = Form(""
 @app.post("/member/logout")
 def member_logout(request: Request, csrf: str = Form("")):
     if not sec.eq(csrf, request.session.get("member_csrf", "")):
-        return notice(request, "Page expired", "Reload the page and try again.", 403)
+        return member_notice(request, "Page expired", "Reload the page and try again.", 403)
     end_session(request, MEMBER_KEYS)
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/member/login?out=1", status_code=303)
+
+
+@app.get("/member/login", response_class=HTMLResponse)
+def member_login_form(request: Request, out: str = ""):
+    """Sign-in for members who are already online: the Wi-Fi login page (and its one-use ticket)
+    only appears when the router intercepts a device, so this is the way back to the member page."""
+    if config.S.admin_via_proxy and not is_https(request):
+        return member_notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
+    if request.session.get("member"):
+        return RedirectResponse("/member", status_code=303)
+    return render(request, "member_login.html", error="", signed_out=out == "1")
+
+
+@app.post("/member/login")
+def member_login(request: Request, username: str = Form(""), password: str = Form("")):
+    if config.S.admin_via_proxy and not is_https(request):
+        return member_notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
+    ip, u = ip_of(request), username.strip().lower()
+    if not sec.LIMITER.allow(f"memberlogin:{ip}", 20, 60):
+        return member_notice(request, "Too many attempts", "Wait a minute, then try again.", 429)
+    if locked(u, ip):
+        return member_notice(request, "Account locked for a few minutes",
+                             "Too many wrong passwords. Try again in 5 minutes.", 429)
+    try:
+        groups = directory.authenticate(u, password)
+    except directory.DirectoryError:
+        log.exception("directory error during member login")
+        return member_notice(request, "Account service unavailable", "Please try again shortly.", 503)
+    if groups is None:
+        record_fail(u, ip)
+        with db.conn() as c:
+            db.audit(c, ip, "member-login-failed", u)
+        return render(request, "member_login.html", 401, error="Wrong username or password.", signed_out=False)
+    if not ({"media_members", "media_admin"} & groups):
+        with db.conn() as c:
+            held = c.execute("SELECT 1 FROM suspensions WHERE username=?", (u,)).fetchone()
+        error = ("This account is suspended. Ask the administrator." if held
+                 else "This account does not have member access yet.")
+        return render(request, "member_login.html", 403, error=error, signed_out=False)
+    clear_fail(u, ip)
+    end_session(request, MEMBER_KEYS)
+    request.session.update({"member": u, "member_csrf": secrets.token_urlsafe(24)})
+    with db.conn() as c:
+        db.audit(c, ip, "member-login", u)
+    return RedirectResponse("/member", status_code=303)
 
 
 # ---- admin pages -----------------------------------------------------------------------
@@ -614,7 +671,19 @@ def admin_guard(request: Request, csrf=None):
     if not user:
         return None, RedirectResponse("/admin/login", status_code=303)
     if csrf is not None and not sec.eq(csrf, request.session.get("csrf", "")):
-        return None, notice(request, "Page expired", "Go back, reload the page and try again.", 403)
+        return None, admin_notice(request, "Page expired", "Go back, reload the page and try again.", 403)
+    # the session cookie lasts an hour; LLDAP decides on every request, so removing someone from
+    # media_admin (or suspending them) takes effect at once
+    try:
+        groups = directory.groups_of(user)
+    except directory.DirectoryError:
+        log.exception("directory error checking admin %s", user)
+        return None, admin_notice(request, "Directory unavailable", "LLDAP did not answer. Try again shortly.", 503)
+    if "media_admin" not in groups:
+        end_session(request, ADMIN_KEYS)
+        with db.conn() as c:
+            db.audit(c, user, "admin-access-withdrawn", "", ip_of(request))
+        return None, admin_notice(request, "Admin access withdrawn", "This account is no longer an administrator.", 403)
     return user, None
 
 
@@ -631,11 +700,11 @@ def admin_login(request: Request, username: str = Form(""), password: str = Form
         return notice(request, "Not allowed", "Admin pages open only from an administrator device.", 403)
     u = username.strip().lower()
     if not sec.LIMITER.allow(f"adminlogin:{ip_of(request)}", 10, 300) or locked(u, ip_of(request)):
-        return notice(request, "Too many attempts", "Wait 5 minutes.", 429)
+        return admin_notice(request, "Too many attempts", "Wait 5 minutes.", 429)
     try:
         groups = directory.authenticate(u, password)
     except directory.DirectoryError:
-        return notice(request, "Directory unavailable", "LLDAP did not answer.", 503)
+        return admin_notice(request, "Directory unavailable", "LLDAP did not answer.", 503)
     if groups is None or "media_admin" not in groups:
         record_fail(u, ip_of(request))
         with db.conn() as c:
@@ -651,7 +720,7 @@ def admin_login(request: Request, username: str = Form(""), password: str = Form
 @app.get("/admin/logout")
 def admin_logout(request: Request):
     end_session(request, ADMIN_KEYS)
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/admin/login", status_code=303)
 
 
 @app.get("/admin/signups", response_class=HTMLResponse)

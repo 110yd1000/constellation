@@ -105,7 +105,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 74 tests, no network needed |
+| `tests/` | 82 tests, no network needed |
 
 ## Addresses
 
@@ -121,7 +121,7 @@ walled garden allows the portal's IP, so HTTPS works before login.
 
 ## Admin access
 
-Admin pages open only over HTTPS: **https://portal.webmart.one/admin** once HTTPS is set up, or **https://portal.media.lan/admin** through Caddy in LXC 101. Requests sent
+Admin access is checked against LLDAP on every admin page, so removing someone from `media_admin` (or suspending them) ends their admin session at once. Admin pages open only over HTTPS: **https://portal.webmart.one/admin** once HTTPS is set up, or **https://portal.media.lan/admin** through Caddy in LXC 101. Requests sent
 straight to the portal address (`http://<PORTAL_ADDRESS>/admin`) are refused, and the admin session cookie is sent
 only over HTTPS (`ADMIN_VIA_PROXY=1`, `COOKIE_SECURE=1` in `portal.env`).
 
@@ -140,4 +140,6 @@ After a successful member Wi-Fi login, the Hotspot handoff sends the browser to 
 
 `MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `IMMICH_URL`, `NAVIDROME_URL`, `NEXTCLOUD_URL` and `KAVITA_URL` values publish those links on the member page; blank values stay hidden. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
 
-The dashboard lists live RADIUS-accounted sessions and can request a disconnect for a member's own device through the existing RouterOS integration. This requires `ROUTER_URL` and `ROUTER_PASS` to be configured. Session counters and disconnect state depend on timely RADIUS accounting from the router.
+Members who are already online (so the router no longer shows them the Wi-Fi login page) sign in at `/member/login` with their LLDAP username and password; the same lockout as the Wi-Fi login applies. Signing out of the member page does not affect the Wi-Fi connection, and the member and admin pages keep separate sign-ins in the same browser.
+
+The dashboard lists live RADIUS-accounted sessions and can request a disconnect for a member's own device through the existing RouterOS integration. The device making the request is marked "(this device)", and disconnecting it asks for confirmation first, because it ends that device's Wi-Fi access. This requires `ROUTER_URL` and `ROUTER_PASS` to be configured. Session counters and disconnect state depend on timely RADIUS accounting from the router.
