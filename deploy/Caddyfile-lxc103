@@ -1,0 +1,27 @@
+# Template: install.sh writes the filled-in copy to /etc/caddy/Caddyfile on LXC 103.
+# Caddy on the portal machine: plain HTTP on port 80 (router redirect fallback, FreeRADIUS calls,
+# certificate download) and, once deploy/https-setup.sh has a certificate, HTTPS for the public name.
+# The app itself listens only on 127.0.0.1:8080.
+{
+	auto_https off
+#BEGIN-PROXIES
+	servers {
+		# Caddy in LXC 101 forwards admin pages here; keep the client address and https it reports.
+		trusted_proxies static @UPSTREAM_PROXIES@
+	}
+#END-PROXIES
+}
+
+:80 {
+	header -Server
+	reverse_proxy 127.0.0.1:8080
+}
+#BEGIN-PUBLIC
+
+# Login, guest, sign-up, welcome and admin pages, with the Let's Encrypt certificate.
+https://@PUBLIC_HOST@ {
+	tls @CERT_DIR@/portal.crt @CERT_DIR@/portal.key
+	header -Server
+	reverse_proxy 127.0.0.1:8080
+}
+#END-PUBLIC

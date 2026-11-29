@@ -14,9 +14,16 @@ UNIT="$ROOT/etc/systemd/system/portal.service"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 1; }
 
+# An older install served port 80 itself; Caddy takes that port over, so stop the portal first.
+WAS_ACTIVE=""
+if [ -z "${SKIP_SYSTEMD:-}" ] && systemctl is-active --quiet portal 2>/dev/null; then
+    WAS_ACTIVE=1
+    systemctl stop portal
+fi
+
 if [ -z "${SKIP_APT:-}" ]; then
     apt-get update -q
-    apt-get install -y -q python3 python3-venv openssl ca-certificates
+    apt-get install -y -q python3 python3-venv openssl ca-certificates caddy
 fi
 
 if [ -z "${SKIP_USER:-}" ] && ! id portal >/dev/null 2>&1; then
@@ -50,6 +57,18 @@ else
         printf '\n# This machine'"'"'s LAN address (fills in the router and Caddy files)\nPORTAL_ADDRESS=10.20.0.31\n' >> "$ENVFILE"
         echo "Added PORTAL_ADDRESS=10.20.0.31 to $ENVFILE. Change it if this machine has another address."
     fi
+    if ! grep -qE '^[[:space:]]*PUBLIC_URL=' "$ENVFILE"; then
+        printf '\n# Public HTTPS name for the login pages; deploy/https-setup.sh fills it in\nPUBLIC_URL=\n' >> "$ENVFILE"
+    fi
+    # The old landing pages showed a certificate warning; empty now means the portal's own /welcome page.
+    if grep -qE '^LANDING_(MEMBER|GUEST)=https://(test|guest)\.media\.lan$' "$ENVFILE"; then
+        sed -i -E 's#^(LANDING_(MEMBER|GUEST))=https://(test|guest)\.media\.lan$#\1=#' "$ENVFILE"
+        echo "People now land on the portal's welcome page after login (LANDING_MEMBER and LANDING_GUEST cleared)."
+    fi
+    if grep -qE '^MEMBER_PORTAL_URL=https://portal\.media\.lan/?$' "$ENVFILE"; then
+        sed -i -E 's#^MEMBER_PORTAL_URL=.*#MEMBER_PORTAL_URL=#' "$ENVFILE"
+        echo "MEMBER_PORTAL_URL cleared: the dashboard follows PUBLIC_URL once HTTPS is set up."
+    fi
 fi
 
 if [ -z "${SKIP_USER:-}" ]; then
@@ -60,11 +79,6 @@ fi
 chmod 750 "$ETC" "$VAR"
 chmod 640 "$ENVFILE"
 
-FROM_INSTALL=1 bash "$SRC/deploy/render.sh" "$ENVFILE" "$ETC/generated"
-if [ -z "${SKIP_USER:-}" ]; then
-    chown -R root:portal "$ETC/generated"
-fi
-
 if [ -z "${SKIP_SYSTEMD:-}" ]; then
     install -d "$(dirname "$UNIT")"
     cp "$SRC/deploy/portal.service" "$UNIT"
@@ -72,13 +86,23 @@ if [ -z "${SKIP_SYSTEMD:-}" ]; then
     systemctl enable portal >/dev/null 2>&1 || true
 fi
 
+# Caddy in front of the app (ports 80 and 443); also writes the router and LXC 101 files.
+DESTROOT="$ROOT" bash "$SRC/deploy/caddy-apply.sh"
+if [ -z "${SKIP_USER:-}" ]; then
+    chown -R root:portal "$ETC/generated"
+fi
+if [ -n "$WAS_ACTIVE" ]; then
+    systemctl start portal
+fi
+
 echo
 echo "Installed. Next:"
 echo "  1. Edit $ENVFILE and set LDAP_BIND_PASSWORD (the LLDAP 'portal' account password)."
 echo "  2. Copy the CA certificate to $ETC/ca.crt"
 echo "  3. systemctl start portal && systemctl status portal"
-echo "  4. Router and Caddy files with your addresses are in $ETC/generated/"
-echo "     (after changing an address in $ENVFILE, run: bash deploy/render.sh)"
+echo "  4. HTTPS login pages: PUBLIC_URL=https://portal.webmart.one CF_API_TOKEN=... bash deploy/https-setup.sh"
+echo "  5. Router and LXC 101 Caddy files with your addresses are in $ETC/generated/"
+echo "     (after changing an address in $ENVFILE, run: bash deploy/caddy-apply.sh)"
 echo
 echo "On LXC 102, switch FreeRADIUS with:"
 PORTAL_ADDRESS="$(grep -E '^[[:space:]]*PORTAL_ADDRESS=' "$ENVFILE" | tail -n 1 | cut -d= -f2- | tr -d '[:space:]')"

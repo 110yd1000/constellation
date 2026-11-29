@@ -4,7 +4,9 @@
 <div class="card">
   <h1>Request for {{ r.username }}</h1>
   {% if r.status == 'pending' %}
-    <p>Your request is waiting for the administrator. Bookmark this page and check back later.</p>
+    <p>Your request is waiting for the administrator.</p>
+    <p class="mut">You don't need to keep this page. Come back to the Wi-Fi login any time and sign in with
+    your username and password. If the request is still waiting, the login page will tell you.</p>
   {% elif r.status == 'approved' %}
     <p class="ok">Approved. You can now log in.</p>
     <a class="btn" href="/">Go to the login page</a>

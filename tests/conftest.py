@@ -11,6 +11,7 @@ os.environ.update({
     "RADIUS_PASS": "radiuspw",
     "ADMIN_NETS": "10.20.1.2/32",
     "RADIUS_CLIENT_IP": "10.20.0.21",
+    "PORTAL_ADDRESS": "10.20.0.31",
     "TRUSTED_PROXIES": "10.20.0.11",
     "CA_FILE": "/nonexistent",
     "ADMIN_VIA_PROXY": "0",  # TestClient talks to the app directly, not through Caddy

@@ -1,6 +1,7 @@
 """Settings, read once from environment variables (systemd EnvironmentFile)."""
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -30,15 +31,19 @@ class Settings:
     radius_user: str = "radius"
     radius_pass: str = ""
     radius_ip: str = ""  # required: RADIUS_CLIENT_IP
+    # where phones reach the portal
+    portal_address: str = ""   # this machine's LAN address (PORTAL_ADDRESS)
+    public_url: str = ""       # e.g. https://portal.webmart.one; empty = plain HTTP on the address
     # router and landing pages
     hotspot_login_url: str = "http://10.20.1.1/login"
-    landing_member: str = "https://test.media.lan"
-    member_portal_url: str = "https://portal.media.lan"
+    handoff_method: str = ""   # "get" (link) or "post" (form); empty = get with public_url, else post
+    # member dashboard; empty = PUBLIC_URL when set, else https://portal.media.lan through LXC 101
+    member_portal_url: str = ""
     jellyfin_url: str = ""
     immich_url: str = ""
     nextcloud_url: str = ""
     kavita_url: str = ""
-    landing_guest: str = "https://guest.media.lan"
+    landing_guest: str = ""    # empty = the portal's own /welcome page
     ca_file: str = "/etc/portal/ca.crt"
     admin_nets: list = field(default_factory=list)  # required: ADMIN_NETS
     trusted_proxies: list = field(default_factory=list)  # required: TRUSTED_PROXIES
@@ -66,10 +71,25 @@ def _list(name: str) -> list:
     return [p.strip() for p in _env(name).split(",") if p.strip()]
 
 
+def _public_url(raw: str) -> str:
+    raw = raw.rstrip("/")
+    if raw and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", raw):
+        raise ValueError("PUBLIC_URL must look like https://portal.example.com")
+    return raw
+
+
+LAN_PORTAL_URL = "https://portal.media.lan"  # through Caddy in LXC 101 (needs the media CA)
+
+
+def base_url(s: "Settings") -> str:
+    """Where phones open the portal: the public HTTPS name if set, else the plain LAN address."""
+    return s.public_url or (f"http://{s.portal_address}" if s.portal_address else "")
+
+
 def load() -> Settings:
     """Read the environment. Every default lives once, in the Settings class above."""
     d = Settings()
-    return Settings(
+    s = Settings(
         db_path=_env("PORTAL_DB", d.db_path),
         session_secret=_env("SESSION_SECRET"),
         fernet_key=_env("FERNET_KEY"),
@@ -81,14 +101,16 @@ def load() -> Settings:
         radius_user=_env("RADIUS_USER", d.radius_user),
         radius_pass=_env("RADIUS_PASS"),
         radius_ip=_env("RADIUS_CLIENT_IP"),
+        portal_address=_env("PORTAL_ADDRESS"),
+        public_url=_public_url(_env("PUBLIC_URL")),
         hotspot_login_url=_env("HOTSPOT_LOGIN_URL", d.hotspot_login_url),
-        landing_member=_env("LANDING_MEMBER", d.landing_member),
-        member_portal_url=_env("MEMBER_PORTAL_URL", d.member_portal_url).rstrip("/"),
+        handoff_method=_env("HANDOFF_METHOD").lower(),
+        member_portal_url=_env("MEMBER_PORTAL_URL").rstrip("/"),
         jellyfin_url=_env("JELLYFIN_URL").rstrip("/"),
         immich_url=_env("IMMICH_URL").rstrip("/"),
         nextcloud_url=_env("NEXTCLOUD_URL").rstrip("/"),
         kavita_url=_env("KAVITA_URL").rstrip("/"),
-        landing_guest=_env("LANDING_GUEST", d.landing_guest),
+        landing_guest=_env("LANDING_GUEST"),
         ca_file=_env("CA_FILE", d.ca_file),
         admin_nets=[ipaddress.ip_network(n, strict=False) for n in _list("ADMIN_NETS")],
         trusted_proxies=[str(ipaddress.ip_address(p)) for p in _list("TRUSTED_PROXIES")],
@@ -108,6 +130,12 @@ def load() -> Settings:
         member_idle=_int("MEMBER_IDLE", d.member_idle),
         internet_rate=_env("INTERNET_RATE"),
     )
+    if s.handoff_method not in ("get", "post"):
+        s.handoff_method = "get" if s.public_url else "post"
+    welcome = base_url(s) + "/welcome" if base_url(s) else ""
+    s.landing_guest = s.landing_guest or welcome
+    s.member_portal_url = s.member_portal_url or s.public_url or LAN_PORTAL_URL
+    return s
 
 
 S = load()
@@ -120,7 +148,7 @@ def require_secrets() -> None:
     missing = [n for n, v in {
         "SESSION_SECRET": S.session_secret, "FERNET_KEY": S.fernet_key,
         "LDAP_BIND_PASSWORD": S.ldap_bind_password, "RADIUS_PASS": S.radius_pass,
-        "RADIUS_CLIENT_IP": S.radius_ip, "ADMIN_NETS": S.admin_nets,
+        "RADIUS_CLIENT_IP": S.radius_ip, "ADMIN_NETS": S.admin_nets, "PORTAL_ADDRESS": S.portal_address,
         "TRUSTED_PROXIES": S.trusted_proxies,
     }.items() if not v]
     if missing:

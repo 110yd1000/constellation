@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}You're online{% endblock %}
+{% block body %}
+<div class="card">
+  <h1>You're online</h1>
+  {% if who %}<p>Signed in as <b>{{ who }}</b>.</p>{% endif %}
+  {% if tier == 'guest' %}
+    <p class="mut">Guest access: the public library for {{ guest_hours }} hours, with no internet.</p>
+  {% elif tier == 'internet' or tier == 'admin' %}
+    <p class="mut">You can use the media apps and the internet.</p>
+  {% elif tier %}
+    <p class="mut">You can use the media apps on this network. Internet is not included.</p>
+  {% endif %}
+</div>
+
+{% if tier and tier != 'guest' %}
+<div class="card">
+  <h2>Your apps and devices</h2>
+  <p class="mut">The member page lists the media apps and the devices signed in on your account.</p>
+  <a class="btn" href="{{ dashboard_url }}">Open the member page</a>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>One-time step: install the certificate</h2>
+  <p>The media apps use this network's own security certificate. Until you install it, your browser shows a warning when you open them.</p>
+  <p class="mut">If this page opened in the small Wi-Fi sign-in window, tap <b>Done</b> first. That window can't download files. Then open this address in Safari or Chrome:</p>
+  <p><code class="copy">{{ ca_url }}</code></p>
+  <a class="btn alt" href="/ca">Install the certificate</a>
+</div>
+{% endblock %}

@@ -4,6 +4,11 @@
 <div class="card">
   <h1>Connecting you...</h1>
   <p class="mut">This takes a moment. If nothing happens, press Continue.</p>
+  {% if url %}
+  <a class="btn" id="hs" href="{{ url }}">Continue</a>
+</div>
+<script>location.replace({{ url|tojson }});</script>
+  {% else %}
   <form id="hs" method="post" action="{{ action }}">
     <input type="hidden" name="username" value="{{ username }}">
     <input type="hidden" name="password" value="{{ token }}">
@@ -12,4 +17,5 @@
   </form>
 </div>
 <script>document.getElementById("hs").submit();</script>
+  {% endif %}
 {% endblock %}

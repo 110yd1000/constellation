@@ -1,6 +1,6 @@
 <!-- Template: install.sh writes the filled-in copy to /etc/portal/generated/hotspot-login.html -->
 <html>
-<head><meta http-equiv="refresh" content="0; url=http://@PORTAL_ADDRESS@/?mac=$(mac-esc)&err=$(error-orig)">
+<head><meta http-equiv="refresh" content="0; url=@LOGIN_URL@/?mac=$(mac-esc)&err=$(error-orig)">
 <title>Redirecting</title></head>
-<body><a href="http://@PORTAL_ADDRESS@/?mac=$(mac-esc)">Continue to the login page</a></body>
+<body><a href="@LOGIN_URL@/?mac=$(mac-esc)">Continue to the login page</a></body>
 </html>
