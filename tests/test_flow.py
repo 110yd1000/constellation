@@ -544,3 +544,47 @@ def test_member_ticket_claim_requires_https_proxy(client, monkeypatch):
     ticket = dst.split("ticket=", 1)[1]
     monkeypatch.setattr(config.S, "admin_via_proxy", True)
     assert client.get("/member/claim", params={"ticket": ticket}).status_code == 403
+
+
+def _member_login(client, st, user, password):
+    r = client.post("/login", data={"username": user, "password": password, "mac": MAC})
+    ticket = re.search(r'name="dst" value="[^"]*ticket=([^"]+)"', r.text).group(1)
+    assert client.get("/member/claim", params={"ticket": ticket}, follow_redirects=False).status_code == 303
+
+
+def test_member_usage_shows_download_and_upload_the_right_way_round(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"member1": "member-password"})
+    st["groups"]["member1"] = ["media_members"]
+    _member_login(client, st, "member1", "member-password")
+    with db.conn() as c:  # a streaming phone: little sent (Input), a lot received (Output)
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at,bytes_in,bytes_out) "
+                  "VALUES('s-usage','member1','aabbccddee01','10.20.1.50','member',?,?,?,?)",
+                  (db.now(), db.now(), 3 * 1024 ** 2, 2 * 1024 ** 3))
+    page = client.get("/member").text
+    down = re.search(r"↓ ([^/<]+?) / ↑ ([^<]+?)</td>", page)
+    assert down and "GB" in down.group(1) and "MB" in down.group(2)
+
+
+def test_admin_and_member_sessions_do_not_end_each_other(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    assert client.get("/admin/users").status_code == 200
+    # the admin joins the Wi-Fi and opens the member page in the same browser
+    _member_login(client, st, "root1", "adminpassword1")
+    assert client.get("/member").status_code == 200
+    users = client.get("/admin/users")
+    assert users.status_code == 200 and "Log out (root1)" in users.text  # admin session survived
+    # signing out of the member page keeps the admin signed in
+    mcsrf = re.search(r'action="/member/logout".*?name="csrf" value="([^"]+)"', client.get("/member").text, re.S).group(1)
+    client.post("/member/logout", data={"csrf": mcsrf})
+    assert client.get("/member", follow_redirects=False).status_code == 303
+    assert client.get("/admin/users", follow_redirects=False).status_code == 200
+    # and the other way round: admin log-in and log-out leave the member page alone
+    _member_login(client, st, "root1", "adminpassword1")
+    client.get("/admin/logout")
+    assert client.get("/admin/users", follow_redirects=False).status_code == 303
+    assert client.get("/member").status_code == 200
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    assert client.get("/member").status_code == 200
