@@ -11,7 +11,8 @@ import pytest
 
 SSO = Path(__file__).resolve().parent.parent / "sso"
 EXAMPLE = (SSO / "sso.env.example").read_text()
-OUTPUTS = ["authelia-configuration.yml", "authelia.override.conf", "Caddyfile-sso.snippet", "mikrotik-sso.rsc"]
+OUTPUTS = ["authelia-configuration.yml", "authelia.override.conf", "Caddyfile-sso.snippet",
+           "Caddyfile-apps.snippet", "mikrotik-sso.rsc"]
 
 
 def env_file(tmp_path, **changes):
@@ -53,7 +54,10 @@ def test_policy_is_passwords_only_offline_and_deny_by_default(tmp_path):
     assert "default_policy: deny" in conf and "policy: bypass" not in conf
     assert "'group:media_members'" in conf and "'group:media_admin'" in conf and "policy: one_factor" in conf
     assert re.search(r"password_reset:\n    disable: true", conf)
-    assert "secret" not in re.sub(r"#.*", "", conf).replace("_secret", "")  # secrets live in files only
+    # Secrets live in files only: the config names the files ({{ secret "path" }}), never the values.
+    no_files = re.sub(r'\{\{ secret "/etc/authelia/secrets/[a-z_.]+"[^}]*\}\}', "", re.sub(r"#.*", "", conf))
+    assert "secret" not in no_files.replace("_secret", "")
+    assert "X_AUTHELIA_CONFIG_FILTERS=template" in (out / "authelia.override.conf").read_text()
 
 
 def test_caddy_strips_browser_headers_before_asking_authelia(tmp_path):
@@ -73,9 +77,9 @@ def test_caddy_strips_browser_headers_before_asking_authelia(tmp_path):
 
 
 def test_router_names_every_app_host(tmp_path):
-    _, out = render(tmp_path, APP_HOSTS='"auth watch music"', PROXY_ADDRESS="10.9.8.7")
+    _, out = render(tmp_path, APP_HOSTS='"auth watch music books audiobooks"', PROXY_ADDRESS="10.9.8.7")
     rsc = (out / "mikrotik-sso.rsc").read_text()
-    assert ':foreach h in={"auth";"watch";"music"} do={' in rsc
+    assert ':foreach h in={"auth";"watch";"music";"books";"audiobooks"} do={' in rsc
     assert ':local proxy "10.9.8.7"' in rsc and '($h . ".webmart.one")' in rsc
     override = (out / "authelia.override.conf").read_text()
     assert "IPAddressAllow=localhost 10.9.8.7" in override
@@ -88,6 +92,7 @@ def test_router_names_every_app_host(tmp_path):
     ("PORTAL_URL", "http://portal.webmart.one"), ("PORTAL_URL", "https://portal.example.org/member"),
     ("SESSION_EXPIRATION", "12 hours"), ("REMEMBER_ME", "forever"),
     ("APP_HOSTS", '"watch music"'), ("APP_HOSTS", '"auth wa|tch"'),
+    ("APP_HOSTS", '"auth watch music books"'), ("APPS_ADDRESS", "10.20.0"),
 ])
 def test_bad_values_are_refused(tmp_path, key, bad):
     r, out = render(tmp_path, **{key: bad})
@@ -133,14 +138,26 @@ def test_setup_installs_validates_and_keeps_secrets(tmp_path):
     assert "Configuration parsed and loaded successfully" in r.stdout and "New password" in r.stdout
     secrets = root / "etc/authelia/secrets"
     names = sorted(p.name for p in secrets.iterdir())
-    assert names == ["jwt_secret", "ldap_password", "session_secret", "storage_encryption_key"]
-    assert all(oct(p.stat().st_mode)[-3:] == "440" for p in secrets.iterdir())
+    assert names == ["jwt_secret", "ldap_password", "oidc-clients.env", "oidc_audiobookshelf.hash",
+                     "oidc_hmac_secret", "oidc_jwks.pem", "oidc_kavita.hash", "session_secret",
+                     "storage_encryption_key"]
+    for p in secrets.iterdir():  # Authelia reads these; the plain app secrets are root's only
+        assert oct(p.stat().st_mode)[-3:] == ("400" if p.name == "oidc-clients.env" else "440"), p.name
+    clients = (secrets / "oidc-clients.env").read_text()
+    assert re.fullmatch(r"(?:(?:KAVITA|AUDIOBOOKSHELF)_OIDC_SECRET=[A-Za-z0-9]{64}\n){2}", clients)
+    assert (secrets / "oidc_kavita.hash").read_text().startswith("$pbkdf2-sha512$")
+    conf = (root / "etc/authelia/configuration.yml").read_text()
+    assert '{{ secret "/etc/authelia/secrets/oidc_kavita.hash" | msquote }}' in conf  # real path
     key = (secrets / "storage_encryption_key").read_text()
+    hashes = [(secrets / f"oidc_{c}.hash").read_text() for c in ("kavita", "audiobookshelf")]
     r = run_setup(root, REAL, SSO_LDAP_PASSWORD="chosen-by-admin")
     assert r.returncode == 0 and "New password" not in r.stdout
     assert (secrets / "storage_encryption_key").read_text() == key  # never replaced
+    assert (secrets / "oidc-clients.env").read_text() == clients
+    assert [(secrets / f"oidc_{c}.hash").read_text() for c in ("kavita", "audiobookshelf")] == hashes
     assert (secrets / "ldap_password").read_text() == "chosen-by-admin"
     assert (root / "etc/authelia/generated/mikrotik-sso.rsc").is_file()
+    assert (root / "etc/authelia/generated/Caddyfile-apps.snippet").is_file()
     assert "AUTHELIA_AUTHENTICATION_BACKEND_LDAP_PASSWORD_FILE" in \
         (root / "etc/systemd/system/authelia.service.d/override.conf").read_text()
 
@@ -184,3 +201,76 @@ def test_signed_in_without_access_gets_an_explanation(tmp_path):
     assert "@denied status 403" in sso and "handle_response @denied" in sso
     assert 'href="https://portal.webmart.one/member"' in sso and "https://auth.webmart.one/logout" in sso
     assert "<<" not in re.sub(r"#.*", "", snip)  # no heredocs: Debian's Caddy 2.6 cannot read them
+
+
+def test_openid_clients_members_only_with_exact_return_addresses(tmp_path):
+    _, out = render(tmp_path, DOMAIN="example.org", PORTAL_URL="https://portal.example.org/member")
+    conf = (out / "authelia-configuration.yml").read_text()
+    oidc = conf[conf.index("identity_providers:"):conf.index("\nsession:")]
+    policy = oidc[oidc.index("authorization_policies:"):oidc.index("clients:")]
+    assert "default_policy: 'deny'" in policy and "policy: 'one_factor'" in policy
+    assert "'group:media_members'" in policy and "'group:media_admin'" in policy
+    kavita = oidc[oidc.index("client_id: 'kavita'"):oidc.index("client_id: 'audiobookshelf'")]
+    abs_ = oidc[oidc.index("client_id: 'audiobookshelf'"):]
+    for client in (kavita, abs_):
+        assert "authorization_policy: 'media'" in client and "require_pkce: true" in client
+    assert re.findall(r"- '(https://[^']+)'", kavita) == ["https://books.example.org/signin-oidc"]
+    assert re.findall(r"- '(https://[^']+)'", abs_) == [
+        "https://audiobooks.example.org/auth/openid/callback",
+        "https://audiobooks.example.org/auth/openid/mobile-redirect"]
+    # Kavita always asks for offline_access ("roles" is never sent: it is not offered).
+    assert "'offline_access'" in kavita and "'roles'" not in oidc
+    assert "consent_mode: 'implicit'" in abs_ and "lifespan: 'kavita'" in kavita
+
+
+def test_app_sites_only_music_web_player_behind_sign_in(tmp_path):
+    _, out = render(tmp_path, APPS_ADDRESS="10.1.2.3")
+    snip = (out / "Caddyfile-apps.snippet").read_text()
+    body = re.sub(r"#.*", "", snip)
+    sites = dict(re.findall(r"https://(\w+)\.webmart\.one \{(.*?)\n\}", body, flags=re.S))
+    assert set(sites) == {"watch", "music", "books", "audiobooks"}
+    ports = {"watch": 8096, "music": 4533, "books": 5000, "audiobooks": 13378}
+    for name, block in sites.items():
+        assert "import sso_tls" in block and f"reverse_proxy 10.1.2.3:{ports[name]}" in block
+        assert "import sso_strip" in block  # client-sent identity headers never reach an app
+    for name in ("watch", "books", "audiobooks"):  # own sign-in: their phone apps keep working
+        assert "import sso\n" not in sites[name] + "\n"
+    music = sites["music"]
+    api = music.index("route @api"), music.index("import sso_strip")
+    assert "@api path /rest /rest/*" in music and api[0] < api[1] < music.index("import sso\n")
+
+
+@pytest.mark.skipif(not shutil.which("caddy"), reason="caddy not installed")
+def test_app_sites_are_valid_caddy(tmp_path):
+    _, out = render(tmp_path)
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=*.webmart.one",
+                    "-keyout", certs / "wildcard.key", "-out", certs / "wildcard.crt", "-days", "1"],
+                   check=True, capture_output=True)
+    for name in ("Caddyfile-sso.snippet", "Caddyfile-apps.snippet"):
+        (tmp_path / name).write_text((out / name).read_text().replace("/etc/caddy/certs", str(certs)))
+    cf = tmp_path / "Caddyfile"
+    cf.write_text(f"{{\n\tauto_https off\n}}\nimport {tmp_path}/Caddyfile-sso.snippet\n"
+                  f"import {tmp_path}/Caddyfile-apps.snippet\n")
+    r = subprocess.run(["caddy", "validate", "--adapter", "caddyfile", "--config", str(cf)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_wildcard_script_wants_the_apps_import_after_the_sso_one(tmp_path):
+    root = tmp_path / "root"
+    (root / "etc/caddy").mkdir(parents=True)
+    (root / "etc/caddy/sso.env").write_text(EXAMPLE)
+    env = {**os.environ, "DESTROOT": str(root), "SKIP_CERTBOT": "1", "SKIP_SYSTEMD": "1"}
+    run = lambda: subprocess.run(["bash", str(SSO / "wildcard-cert.sh")], capture_output=True, text=True, env=env)
+    a, b = "import /etc/caddy/sso/Caddyfile-sso.snippet", "import /etc/caddy/sso/Caddyfile-apps.snippet"
+    (root / "etc/caddy/Caddyfile").write_text(f"{a}\n")
+    r = run()
+    assert r.returncode == 0 and b in r.stdout  # tells how to add the app sites
+    assert (root / "etc/caddy/sso/Caddyfile-apps.snippet").is_file()
+    (root / "etc/caddy/Caddyfile").write_text(f"  {b}\n{a}\n")
+    r = run()
+    assert r.returncode != 0 and "move this line below" in r.stderr
+    (root / "etc/caddy/Caddyfile").write_text(f"{a}\n\t{b}\n")
+    r = run()
+    assert r.returncode == 0 and b not in r.stdout

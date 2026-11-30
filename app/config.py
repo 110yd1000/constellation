@@ -60,6 +60,7 @@ class Settings:
     router_pass: str = ""
     # optional Navidrome account sync
     navidrome_url: str = ""
+    navidrome_api_url: str = ""
     navidrome_admin: str = ""
     navidrome_pass: str = ""
     # tier limits (seconds)
@@ -129,6 +130,7 @@ def load() -> Settings:
         router_user=_env("ROUTER_USER", d.router_user),
         router_pass=_env("ROUTER_PASS"),
         navidrome_url=_env("NAVIDROME_URL").rstrip("/"),
+        navidrome_api_url=(_env("NAVIDROME_API_URL") or _env("NAVIDROME_URL")).rstrip("/"),
         navidrome_admin=_env("NAVIDROME_ADMIN"),
         navidrome_pass=_env("NAVIDROME_PASS"),
         token_ttl=_int("TOKEN_TTL", d.token_ttl),

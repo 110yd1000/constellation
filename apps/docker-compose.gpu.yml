@@ -1,0 +1,9 @@
+# Added by apps-setup.sh when LXC 104 has /dev/dri (Intel Quick Sync passed through from the
+# Proxmox host), so Jellyfin can transcode on the GPU. RENDER_GID is the group of
+# /dev/dri/renderD128 inside LXC 104; apps-setup.sh finds it.
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:?set by apps-setup.sh}"

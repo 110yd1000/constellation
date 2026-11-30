@@ -1,0 +1,48 @@
+# The media app sites on LXC 104, for Caddy on LXC 101. Template: sso/render.sh fills the @...@
+# values from sso.env; wildcard-cert.sh installs it as /etc/caddy/sso/Caddyfile-apps.snippet.
+# Import it after Caddyfile-sso.snippet, which defines sso_tls, sso and sso_strip.
+#
+# Who checks the password:
+#   watch       Jellyfin, against LLDAP (LDAP plugin). Not behind Caddy's sign-in check, so TV and
+#               phone apps and the guest account keep working.
+#   music       Navidrome. The web player is behind the sign-in check and Navidrome trusts the
+#               Remote-User header from this machine only; music apps use /rest with their own
+#               Navidrome password (set by the portal at approval).
+#   books       Kavita, through Authelia's OpenID Connect sign-in.
+#   audiobooks  Audiobookshelf, through Authelia's OpenID Connect sign-in (its phone app too).
+# Identity headers sent by a client are removed on every site, so no app can be fooled by them.
+
+https://watch.@DOMAIN@ {
+	import sso_tls
+	import sso_strip
+	header -Server
+	reverse_proxy @APPS_ADDRESS@:8096
+}
+
+https://music.@DOMAIN@ {
+	import sso_tls
+	header -Server
+	@api path /rest /rest/*
+	route @api {
+		import sso_strip
+		reverse_proxy @APPS_ADDRESS@:4533
+	}
+	route {
+		import sso
+		reverse_proxy @APPS_ADDRESS@:4533
+	}
+}
+
+https://books.@DOMAIN@ {
+	import sso_tls
+	import sso_strip
+	header -Server
+	reverse_proxy @APPS_ADDRESS@:5000
+}
+
+https://audiobooks.@DOMAIN@ {
+	import sso_tls
+	import sso_strip
+	header -Server
+	reverse_proxy @APPS_ADDRESS@:13378
+}
