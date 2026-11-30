@@ -1,0 +1,67 @@
+# Single sign-on for the media apps (step 1). Template: sso/render.sh fills the @...@ values.
+# Add to the Caddyfile in LXC 101 (for example: import /etc/caddy/sso/Caddyfile-sso.snippet)
+# after sso/wildcard-cert.sh has put the *.@DOMAIN@ certificate in @CERT_DIR@.
+
+# The certificate that phones already trust (Let's Encrypt, *.@DOMAIN@).
+(sso_tls) {
+	tls @CERT_DIR@/wildcard.crt @CERT_DIR@/wildcard.key
+}
+
+# Remove identity headers sent by the browser. Without this anyone could claim to be any user by
+# sending a Remote-User header. Use on its own for paths that skip sign-in (see below).
+(sso_strip) {
+	request_header -Remote-User
+	request_header -Remote-Groups
+	request_header -Remote-Email
+	request_header -Remote-Name
+}
+
+# Ask Authelia before passing a request on. Use it inside a route block, before reverse_proxy:
+#   route {
+#       import sso
+#       reverse_proxy <app>
+#   }
+# The route keeps the order fixed: browser-sent identity headers are removed first, then
+# Authelia's answer (who is signed in) is added.
+# Paths that must skip sign-in (an app's API for phone apps) get their own route with only
+# sso_strip, so they never reach forward_auth:
+#   @api path /rest/*
+#   route @api {
+#       import sso_strip
+#       reverse_proxy <app>
+#   }
+# Only headers Authelia always fills are copied: Caddy before 2.10 passes the literal text
+# "{http.reverse_proxy.header...}" for a header Authelia leaves out (an empty display name).
+# (The strip lines are repeated rather than imported: Caddy 2.6 cannot nest imports inside route.)
+(sso) {
+	request_header -Remote-User
+	request_header -Remote-Groups
+	request_header -Remote-Email
+	request_header -Remote-Name
+	forward_auth @AUTH_ADDRESS@:9091 {
+		uri /api/authz/forward-auth
+		copy_headers Remote-User Remote-Groups Remote-Email
+		# Signed in, but not in media_members or media_admin: explain instead of a bare "403".
+		@denied status 403
+		handle_response @denied {
+			header Content-Type "text/html; charset=utf-8"
+			# Backtick string rather than a <<HTML block: Caddy 2.6 (Debian's package) has no heredocs.
+			respond `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>No access</title>
+<body style="font:16px/1.5 system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">
+<h1 style="font-size:1.4rem">This account cannot open the media apps</h1>
+<p>The apps are for members. If your sign-up was approved in the last few minutes, wait five
+minutes and try again. Otherwise ask the administrator.</p>
+<p><a href="@PORTAL_URL@">Back to the member page</a> &middot;
+<a href="https://auth.@DOMAIN@/logout">Sign in as someone else</a></p>
+</body>` 403
+		}
+	}
+}
+
+# The sign-in page.
+https://auth.@DOMAIN@ {
+	import sso_tls
+	header -Server
+	reverse_proxy @AUTH_ADDRESS@:9091
+}
