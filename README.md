@@ -84,7 +84,7 @@ request to an app site. Members of `media_members` and `media_admin` get in, wit
 (no second factor); everyone else gets a short "This account cannot open the media apps" page.
 Removing someone from both groups locks them out within 5 minutes, even if they are signed in.
 
-This step sets up the sign-in service only; the app sites are added in the next steps.
+This step sets up the sign-in service only; the app sites follow below.
 
 1. **LLDAP account.** Follow `sso/lldap-authelia-account.md` (user `authelia`, in
    `lldap_strict_readonly` only).
@@ -119,6 +119,68 @@ Check on the real hardware: Authelia's systemd sandboxing may need **nesting** e
 LXC 102 container in Proxmox (Options > Features). If the service will not start, look at
 `journalctl -u authelia` first. `IPAddressAllow` in the drop-in may be ignored inside an LXC; the
 LXC 102 firewall should then allow port 9091 from LXC 101 only.
+
+## Media apps on LXC 104 (single sign-on, step 2)
+
+Jellyfin, Navidrome, Kavita and Audiobookshelf run in Docker on LXC 104 (`APPS_ADDRESS`, default
+10.20.0.41), one compose file, behind Caddy on LXC 101. Each app keeps working with its phone and TV
+apps, so not every app uses the browser sign-in the same way:
+
+| Site | App | How members sign in |
+| --- | --- | --- |
+| `https://music.webmart.one` | Navidrome | Already signed in through Authelia: the web player opens straight away. Music apps (Subsonic) use the media username and password, which the portal sets when it approves a member. |
+| `https://books.webmart.one` | Kavita | Opens the Authelia sign-in by itself (OpenID Connect); the account is made on first sign-in. Authelia shows an "Accept" screen on each new sign-in to Kavita (about once a week per device), because Kavita asks to stay signed in. |
+| `https://audiobooks.webmart.one` | Audiobookshelf | "Login with Authelia" (OpenID Connect), also in its phone app; the account is made on first sign-in. |
+| `https://watch.webmart.one` | Jellyfin | Media username and password, checked in LLDAP by the LDAP plugin (works in every TV and phone app). `media_admin` members are Jellyfin admins. |
+
+Only members of `media_members` and `media_admin` get in anywhere. Every app also has a local
+`admin` account (password in `/etc/media-apps/secrets/admin_password`) that works without LLDAP or
+Authelia; `apps-setup.sh` creates these before the apps are reachable, so the first visitor cannot
+claim an app.
+
+1. **Proxmox:** LXC 104 needs **nesting** and **keyctl** (Options > Features) for Docker. For GPU
+   transcoding, pass `/dev/dri` from the host into LXC 104 (the setup script uses it when present).
+   The media files go in `MEDIA_DIR` (default `/srv/media`, subfolders `movies`, `tv`, `music`,
+   `books`, `audiobooks`); the apps only read them.
+2. **LXC 102:** run `sso/authelia-setup.sh` again (with the updated `sso.env`, which now has
+   `APPS_ADDRESS`). It adds the Kavita and Audiobookshelf sign-in clients and keeps every existing
+   secret. The client secrets are written to `/etc/authelia/secrets/oidc-clients.env`.
+3. **LLDAP:** create the read-only `jellyfin` account (`apps/lldap-jellyfin-account.md`).
+4. **LXC 104, as root:** copy `apps/apps.env.example` to `/etc/media-apps/apps.env` and check it.
+   Copy the client secrets across from the Proxmox host:
+
+        pct pull 102 /etc/authelia/secrets/oidc-clients.env /root/oidc-clients.env
+        pct push 104 /root/oidc-clients.env /etc/media-apps/oidc-clients.env --perms 400
+        rm /root/oidc-clients.env
+
+   Then run `JELLYFIN_LDAP_PASSWORD=<password from step 3> bash apps/apps-setup.sh`. It installs
+   Docker, pulls the pinned images (a wrong version stops it before anything changes), starts the
+   apps, creates the `admin` accounts, installs and sets up the Jellyfin LDAP plugin, and switches on
+   Kavita's and Audiobookshelf's sign-in. Running it again is safe; run it again after adding
+   libraries in Kavita, so new members get them.
+5. **LXC 101:** add `import /etc/caddy/sso/Caddyfile-apps.snippet` on the line below the sso import
+   and run `sso/wildcard-cert.sh` again.
+6. **Router:** apply `mikrotik-sso.rsc` again if you changed `APP_HOSTS`.
+7. **Portal (LXC 103):** set `NAVIDROME_URL=https://music.webmart.one`,
+   `NAVIDROME_API_URL=http://10.20.0.41:4533`, `NAVIDROME_ADMIN=admin` and `NAVIDROME_PASS` (the
+   admin password above), plus `JELLYFIN_URL`, `KAVITA_URL` and `AUDIOBOOKSHELF_URL` for the member
+   page, and restart the portal. Members approved from now on get a Navidrome password; members
+   approved earlier have one made by Navidrome on their first web visit, and need an admin password
+   reset in the portal before a music app can sign in (step 4 of the plan makes resets update Navidrome).
+8. **Test:** on a phone, open each site as a member, then as an account in neither group (refused).
+
+Navidrome believes the signed-in name only when it comes from Caddy's address (`PROXY_ADDRESS`), and
+Caddy removes any such name a client sends, including on the music-app path. The apps run with host
+networking so they see real addresses. Optionally, let only LXC 101 and LXC 103 reach ports 8096,
+4533, 5000 and 13378 on LXC 104 (Proxmox firewall); nothing breaks without it, members just should not
+use the plain addresses.
+
+Tested with LLDAP 0.6.3, Authelia 4.39.28, Caddy 2.6.4, Navidrome 0.65.0, Kavita 0.9.1.4 and
+Audiobookshelf 2.38.0 (sign-in through Authelia in a phone browser, refused for accounts in neither
+group, a fresh install twice in a row). Jellyfin 12.4 could not be run here: its LDAP settings were
+checked against LLDAP and its setup steps against a stand-in, so check one member sign-in and one
+admin sign-in in Jellyfin first. Check on the real hardware: the Docker image tags in `apps.env`
+(`jellyfin/jellyfin:12.4` especially) and that GPU transcoding shows in Jellyfin's dashboard.
 
 ## Upgrading an existing install
 
@@ -156,7 +218,11 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/authelia-configuration.yml`, `authelia.override.conf` | Templates: Authelia settings and its systemd drop-in |
 | `sso/Caddyfile-sso.snippet`, `mikrotik-sso.rsc` | Templates: Caddy sign-in check for the app sites, and router DNS names for them |
 | `sso/lldap-authelia-account.md` | The read-only LLDAP account Authelia needs |
-| `tests/` | 111 tests, no network needed |
+| `apps/apps-setup.sh`, `configure_apps.py` | LXC 104: installs Docker and the four apps, creates their admin accounts and sign-in settings |
+| `apps/docker-compose.yml`, `docker-compose.gpu.yml`, `apps.env.example` | The app stack (pinned versions), GPU addition, and its settings |
+| `apps/lldap-jellyfin-account.md` | The read-only LLDAP account Jellyfin needs |
+| `sso/Caddyfile-apps.snippet` | Template: the four app sites in Caddy on LXC 101 |
+| `tests/` | 133 tests, no network needed |
 
 ## Addresses
 

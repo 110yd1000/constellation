@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Fill in the single sign-on templates from sso.env, so every name and address is set in one place.
 #     bash sso/render.sh [sso.env] [output folder]
-# Writes authelia-configuration.yml, authelia.override.conf (LXC 102), Caddyfile-sso.snippet
-# (LXC 101) and mikrotik-sso.rsc (router). CERT_DIR (default /etc/caddy/certs) is where
-# wildcard-cert.sh puts the certificate on LXC 101. The setup scripts run this for you.
+# Writes authelia-configuration.yml, authelia.override.conf (LXC 102), Caddyfile-sso.snippet and
+# Caddyfile-apps.snippet (LXC 101) and mikrotik-sso.rsc (router). CERT_DIR (default /etc/caddy/certs) is where
+# wildcard-cert.sh puts the certificate on LXC 101; SECRETS_DIR (default /etc/authelia/secrets)
+# is where authelia-setup.sh keeps the secrets on LXC 102. The setup scripts run this for you.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENVFILE="${1:-/etc/authelia/sso.env}"
 OUT="${2:-./sso-generated}"
 CERT_DIR="${CERT_DIR:-/etc/caddy/certs}"
+SECRETS_DIR="${SECRETS_DIR:-/etc/authelia/secrets}"
 [ -f "$ENVFILE" ] || { echo "No settings file at $ENVFILE (copy sso/sso.env.example)." >&2; exit 1; }
 
 val() {  # last NAME=value line, without surrounding spaces or quotes
@@ -43,7 +45,10 @@ for h in $HOSTS; do
     [[ "$h" =~ ^[a-z0-9-]+$ ]] || fail APP_HOSTS "must list plain names such as auth watch music (got '$h')."
     HOST_LIST="${HOST_LIST:+$HOST_LIST;}\"$h\""
 done
-[[ " $HOSTS " == *" auth "* ]] || fail APP_HOSTS "must include auth (the sign-in page)."
+for need in auth watch music books audiobooks; do
+    [[ " $HOSTS " == *" $need "* ]] || fail APP_HOSTS "must include $need (auth is the sign-in page; the app sites use fixed names)."
+done
+APPS_ADDRESS="$(val APPS_ADDRESS)";   ip_ok "$APPS_ADDRESS" || fail APPS_ADDRESS "must be the IPv4 address of LXC 104 (got '$APPS_ADDRESS')."
 
 mkdir -p "$OUT"
 fill() {
@@ -51,8 +56,9 @@ fill() {
         -e "s|@LDAP_URL@|$LDAP_URL|g; s|@LDAP_BASE@|$LDAP_BASE|g; s|@LDAP_USER@|$LDAP_USER|g" \
         -e "s|@PORTAL_URL@|$PORTAL_URL|g; s|@SESSION_EXPIRATION@|$SESSION_EXPIRATION|g" \
         -e "s|@SESSION_INACTIVITY@|$SESSION_INACTIVITY|g; s|@REMEMBER_ME@|$REMEMBER_ME|g" \
-        -e "s|@CERT_DIR@|$CERT_DIR|g; s|@HOST_LIST@|$HOST_LIST|g" "$HERE/$1" > "$OUT/$1"
+        -e "s|@CERT_DIR@|$CERT_DIR|g; s|@HOST_LIST@|$HOST_LIST|g" \
+        -e "s|@APPS_ADDRESS@|$APPS_ADDRESS|g; s|@SECRETS_DIR@|$SECRETS_DIR|g" "$HERE/$1" > "$OUT/$1"
     if grep -q '@[A-Z_]*@' "$OUT/$1"; then echo "Unfilled value left in $OUT/$1" >&2; exit 1; fi
 }
-for f in authelia-configuration.yml authelia.override.conf Caddyfile-sso.snippet mikrotik-sso.rsc; do fill "$f"; done
-echo "Wrote $OUT: authelia-configuration.yml authelia.override.conf Caddyfile-sso.snippet mikrotik-sso.rsc"
+for f in authelia-configuration.yml authelia.override.conf Caddyfile-sso.snippet Caddyfile-apps.snippet mikrotik-sso.rsc; do fill "$f"; done
+echo "Wrote $OUT: authelia-configuration.yml authelia.override.conf Caddyfile-sso.snippet Caddyfile-apps.snippet mikrotik-sso.rsc"

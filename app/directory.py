@@ -171,15 +171,15 @@ def _tls():
 
 def navidrome_create(username: str, password: str, email: str) -> None:
     s = config.S
-    if not s.navidrome_url:
+    if not s.navidrome_api_url:
         return
     tls = _tls()
     try:
-        r = httpx.post(f"{s.navidrome_url}/auth/login",
+        r = httpx.post(f"{s.navidrome_api_url}/auth/login",
                        json={"username": s.navidrome_admin, "password": s.navidrome_pass}, timeout=5, verify=tls)
         r.raise_for_status()
         token = r.json()["token"]
-        r = httpx.post(f"{s.navidrome_url}/api/user", headers={"X-ND-Authorization": f"Bearer {token}"},
+        r = httpx.post(f"{s.navidrome_api_url}/api/user", headers={"X-ND-Authorization": f"Bearer {token}"},
                        json={"userName": username, "name": username, "email": email,
                              "password": password, "isAdmin": False}, timeout=8, verify=tls)
     except (httpx.HTTPError, KeyError, ValueError) as e:

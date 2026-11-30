@@ -49,6 +49,64 @@ access_control:
         - 'group:media_admin'
       policy: one_factor
 
+# Sign-in for apps that speak OpenID Connect themselves (Kavita, Audiobookshelf), so their own
+# mobile apps and API keys keep working without Caddy's sign-in check. Same rule as above:
+# members and admins, password only. The signing key and the clients' secret hashes are read from
+# @SECRETS_DIR@ (the "secret" lines below need X_AUTHELIA_CONFIG_FILTERS=template, set in
+# authelia.override.conf); the HMAC secret comes from AUTHELIA_IDENTITY_PROVIDERS_OIDC_HMAC_SECRET_FILE.
+identity_providers:
+  oidc:
+    jwks:
+      - key_id: 'media'
+        algorithm: 'RS256'
+        use: 'sig'
+        key: {{ secret "@SECRETS_DIR@/oidc_jwks.pem" | mindent 10 "|" | msquote }}
+    lifespans:
+      custom:
+        kavita:
+          refresh_token: '7d'
+    authorization_policies:
+      media:
+        default_policy: 'deny'
+        rules:
+          - policy: 'one_factor'
+            subject:
+              - 'group:media_members'
+              - 'group:media_admin'
+    clients:
+      - client_id: 'kavita'
+        client_name: 'Kavita'
+        client_secret: {{ secret "@SECRETS_DIR@/oidc_kavita.hash" | msquote }}
+        authorization_policy: 'media'
+        # Kavita always asks to stay signed in (offline_access), and Authelia then shows an
+        # "Accept" screen at every sign-in to Kavita (no "remember" option is possible). The
+        # longer refresh lifespan below means that happens once per device per week, not hourly.
+        consent_mode: 'explicit'
+        lifespan: 'kavita'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://books.@DOMAIN@/signin-oidc'
+        scopes: ['openid', 'profile', 'email', 'offline_access']
+        response_types: ['code']
+        grant_types: ['authorization_code', 'refresh_token']
+        token_endpoint_auth_method: 'client_secret_post'
+      - client_id: 'audiobookshelf'
+        client_name: 'Audiobookshelf'
+        client_secret: {{ secret "@SECRETS_DIR@/oidc_audiobookshelf.hash" | msquote }}
+        authorization_policy: 'media'
+        # First-party app: no extra "allow this app?" screen after signing in.
+        consent_mode: 'implicit'
+        require_pkce: true
+        pkce_challenge_method: 'S256'
+        redirect_uris:
+          - 'https://audiobooks.@DOMAIN@/auth/openid/callback'
+          - 'https://audiobooks.@DOMAIN@/auth/openid/mobile-redirect'
+        scopes: ['openid', 'profile', 'email', 'groups']
+        response_types: ['code']
+        grant_types: ['authorization_code']
+        token_endpoint_auth_method: 'client_secret_basic'
+
 session:
   cookies:
     - domain: '@DOMAIN@'

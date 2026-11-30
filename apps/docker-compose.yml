@@ -1,0 +1,66 @@
+# Media apps on LXC 104. apps-setup.sh runs this with /etc/media-apps/apps.env as the env file
+# (docker compose --env-file ... -p media). Do not edit values here; set them in apps.env.
+#
+# Host networking: every app sees the real address of whoever connects (Caddy on LXC 101 for the
+# sites), which Navidrome needs to trust the signed-in user name only from Caddy, and Jellyfin
+# needs to tell phones on the LAN from remote ones. Ports on LXC 104:
+#   Jellyfin 8096, Navidrome 4533, Kavita 5000, Audiobookshelf 13378.
+# Media folders are mounted read-only: no app can change or delete media.
+name: media
+
+services:
+  jellyfin:
+    image: ${JELLYFIN_IMAGE:?set in apps.env}
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      JELLYFIN_PublishedServerUrl: https://watch.${DOMAIN}
+    volumes:
+      - ${DATA_DIR}/jellyfin/config:/config
+      - ${DATA_DIR}/jellyfin/cache:/cache
+      - ${MEDIA_DIR}:/media:ro
+
+  navidrome:
+    image: ${NAVIDROME_IMAGE:?set in apps.env}
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+      # Signed-in user name from Authelia, accepted only from Caddy (LXC 101).
+      ND_EXTAUTH_TRUSTEDSOURCES: ${PROXY_ADDRESS}/32
+      ND_EXTAUTH_USERHEADER: Remote-User
+      ND_EXTAUTH_LOGOUTURL: https://auth.${DOMAIN}/logout
+      # Offline LAN: no outside services, no public share links.
+      ND_ENABLEEXTERNALSERVICES: "false"
+      ND_ENABLEINSIGHTSCOLLECTOR: "false"
+      ND_LASTFM_ENABLED: "false"
+      ND_LISTENBRAINZ_ENABLED: "false"
+      ND_ENABLESHARING: "false"
+    volumes:
+      - ${DATA_DIR}/navidrome:/data
+      - ${MEDIA_DIR}/music:/music:ro
+
+  kavita:
+    image: ${KAVITA_IMAGE:?set in apps.env}
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - ${DATA_DIR}/kavita:/kavita/config
+      - ${MEDIA_DIR}/books:/books:ro
+
+  audiobookshelf:
+    image: ${AUDIOBOOKSHELF_IMAGE:?set in apps.env}
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      PORT: "13378"
+    volumes:
+      - ${DATA_DIR}/audiobookshelf/config:/config
+      - ${DATA_DIR}/audiobookshelf/metadata:/metadata
+      - ${MEDIA_DIR}/audiobooks:/audiobooks:ro
