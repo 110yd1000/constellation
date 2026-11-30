@@ -75,6 +75,51 @@ the CA certificate from a real browser (the Wi-Fi sign-in window cannot install 
   Android phone with Private DNS set to a hostname and one iPhone; if either cannot open the page,
   add the Cloudflare A record from step 4.
 
+## Single sign-on for the media apps (Authelia)
+
+Members sign in once at `https://auth.webmart.one` with their LLDAP username and password, and
+every app under `*.webmart.one` (watch, music, photos, books, audiobooks) then opens without
+another login. Authelia runs on LXC 102 next to LLDAP; Caddy on LXC 101 asks it about every
+request to an app site. Members of `media_members` and `media_admin` get in, with a password only
+(no second factor); everyone else gets a short "This account cannot open the media apps" page.
+Removing someone from both groups locks them out within 5 minutes, even if they are signed in.
+
+This step sets up the sign-in service only; the app sites are added in the next steps.
+
+1. **LLDAP account.** Follow `sso/lldap-authelia-account.md` (user `authelia`, in
+   `lldap_strict_readonly` only).
+2. **Settings.** Copy `sso/sso.env.example` to `/etc/authelia/sso.env` on LXC 102 and to
+   `/etc/caddy/sso.env` on LXC 101, and check the addresses. The file holds no secrets.
+3. **LXC 102, as root:** `SSO_LDAP_PASSWORD=<password from step 1> bash sso/authelia-setup.sh`.
+   It installs Authelia 4.39.28 (checksum checked), creates its secrets once in
+   `/etc/authelia/secrets/` (readable by root and the `authelia` user only, never replaced on a
+   re-run), checks the settings, starts the service and waits for it to answer.
+4. **LXC 101, as root:** `CF_API_TOKEN=<token> LE_EMAIL=<your email> bash sso/wildcard-cert.sh`.
+   The token is the same kind as for the portal (**Zone > DNS > Edit** on `webmart.one` only); it is
+   stored in `/etc/letsencrypt/cloudflare-sso.ini`, readable by root only. Add the line it prints
+   (`import /etc/caddy/sso/Caddyfile-sso.snippet`) to the top of `/etc/caddy/Caddyfile` and run it
+   once more; it then checks and reloads Caddy. Renewal works like the portal's (about 30 days
+   ahead, needs internet).
+5. **Router:** apply `/etc/authelia/generated/mikrotik-sso.rsc` (copy it from LXC 102). It points
+   each app name at Caddy on LXC 101.
+6. **Test:** open `https://auth.webmart.one` on a phone on the Wi-Fi and sign in as a member.
+
+Offline, sign-in keeps working: Authelia, LLDAP and Caddy are all on the LAN, the router answers the
+names, and phones check the certificate without internet. Only certificate renewal needs the LTE
+link.
+
+How the next steps use it: each app site in Caddy gets `import sso_tls` and, inside a `route`,
+`import sso` before `reverse_proxy`. Paths that apps use with their own logins (the Subsonic API
+for music players, for example) go in an earlier `route` with `import sso_strip`, which removes any
+identity headers a client might send. See the comments in `sso/Caddyfile-sso.snippet`.
+
+Tested with LLDAP 0.6.3, Authelia 4.39.28 and Caddy 2.6.4, 2.7.6 and 2.10.2.
+
+Check on the real hardware: Authelia's systemd sandboxing may need **nesting** enabled on the
+LXC 102 container in Proxmox (Options > Features). If the service will not start, look at
+`journalctl -u authelia` first. `IPAddressAllow` in the drop-in may be ignored inside an LXC; the
+LXC 102 firewall should then allow port 9091 from LXC 101 only.
+
 ## Upgrading an existing install
 
 Run `bash deploy/install.sh` again. It stops the portal, installs Caddy, moves the app to
@@ -105,7 +150,13 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `deploy/Caddyfile-portal.snippet` | Template: HTTPS for the admin pages in Caddy on LXC 101 |
 | `deploy/mikrotik-hotspot.rsc`, `hotspot-login.html` | Templates: router Hotspot settings (PAP login, user profiles, walled garden) and the redirect page |
 | `deploy/lldap-portal-account.md` | Rights the portal account needs in LLDAP |
-| `tests/` | 87 tests, no network needed |
+| `sso/authelia-setup.sh` | Installs Authelia (pinned version, checksum checked) on LXC 102 with its secrets and settings |
+| `sso/wildcard-cert.sh` | Gets the `*.webmart.one` certificate through Cloudflare DNS on LXC 101 and installs the Caddy snippet |
+| `sso/render.sh`, `sso/sso.env.example` | SSO settings (no secrets) and the script that fills the SSO templates from them |
+| `sso/authelia-configuration.yml`, `authelia.override.conf` | Templates: Authelia settings and its systemd drop-in |
+| `sso/Caddyfile-sso.snippet`, `mikrotik-sso.rsc` | Templates: Caddy sign-in check for the app sites, and router DNS names for them |
+| `sso/lldap-authelia-account.md` | The read-only LLDAP account Authelia needs |
+| `tests/` | 111 tests, no network needed |
 
 ## Addresses
 
