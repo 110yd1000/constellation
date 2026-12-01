@@ -197,7 +197,9 @@ def test_router_script_enforces_tiers():
     assert ':foreach t in={"guest";"member";"internet";"admin"} do={' in rsc
     assert 'address-list=("media-" . $t)' in rsc
     rules = [l for l in rsc.splitlines() if l.startswith("/ip firewall filter add chain=media-tiers")]
-    assert len(rules) == 5 and "action=drop" in rules[-1]
+    assert len(rules) == 6 and "action=drop" in rules[-1]
+    assert "chain=media-tier-check" in rsc and "media tiers: no active tier" in rsc
+    assert "jump-target=media-tier-check" in rsc
     assert "src-address-list=media-admin action=accept" in rsc
     assert "src-address-list=media-internet dst-address-list=!media-private" in rsc
     assert "dst-address-list=media-services protocol=tcp dst-port=80,443" in rsc

@@ -76,6 +76,19 @@
 :foreach n in={"10.0.0.0/8";"172.16.0.0/12";"192.168.0.0/16";"100.64.0.0/10"} do={
     /ip firewall address-list add list=media-private address=$n comment="media tiers"
 }
+# Verify that the source still has at least one active tier before accepting conntrack.
+# Each profile adds its source address to one of these lists; a kick removes that entry.
+/ip firewall filter add chain=media-tier-check src-address-list=media-guest action=return \
+    comment="media tiers: active guest"
+/ip firewall filter add chain=media-tier-check src-address-list=media-member action=return \
+    comment="media tiers: active member"
+/ip firewall filter add chain=media-tier-check src-address-list=media-internet action=return \
+    comment="media tiers: active internet"
+/ip firewall filter add chain=media-tier-check src-address-list=media-admin action=return \
+    comment="media tiers: active admin"
+/ip firewall filter add chain=media-tier-check action=drop comment="media tiers: no active tier"
+/ip firewall filter add chain=media-tiers action=jump jump-target=media-tier-check \
+    comment="media tiers: validate active tier"
 /ip firewall filter add chain=media-tiers connection-state=established,related action=accept \
     comment="media tiers: replies"
 /ip firewall filter add chain=media-tiers dst-address-list=media-services protocol=tcp dst-port=80,443 \
