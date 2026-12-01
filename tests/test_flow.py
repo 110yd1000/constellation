@@ -797,3 +797,29 @@ def test_admin_logout_requires_post_and_csrf(client, monkeypatch):
     assert client.get("/admin/logout").status_code == 405
     assert client.post("/admin/logout").status_code == 403
     assert client.post("/admin/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303
+
+
+
+def test_navidrome_password_vault_rotates_and_restores(monkeypatch, client):
+    from app import services
+    config.S.navidrome_api_url = "http://navidrome.test"
+    changed = []
+    monkeypatch.setattr(directory, "navidrome_update_password", lambda u, p: changed.append((u, p)))
+    with db.conn() as c:
+        c.execute("INSERT INTO navidrome_credentials(username,password_enc,suspended,updated_at) "
+                  "VALUES(?,?,0,?)", ("vault-user", main.sec.encrypt("original-password"), db.now()))
+    services.suspend_navidrome("vault-user")
+    assert len(changed) == 1 and changed[0][0] == "vault-user"
+    assert changed[0][1] != "original-password"
+    with db.conn() as c:
+        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+                        ("vault-user",)).fetchone()
+    assert row["suspended"] == 1
+    assert main.sec.decrypt(row["password_enc"]) == "original-password"
+    services.restore_navidrome("vault-user")
+    assert changed[-1] == ("vault-user", "original-password")
+    with db.conn() as c:
+        row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
+                        ("vault-user",)).fetchone()
+    assert row["suspended"] == 0
+    config.S.navidrome_api_url = ""

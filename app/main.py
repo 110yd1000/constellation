@@ -874,20 +874,25 @@ MEDIA_GROUPS = ("media_members", "media_internet", "media_admin")
 def admin_suspend(request: Request, name: str, csrf: str = Form(""), reason: str = Form("")):
     def run(admin, n):
         with db.conn() as c:
-            if c.execute("SELECT 1 FROM suspensions WHERE username=?", (n,)).fetchone():
-                return "Already suspended."
-        have = [g for g in MEDIA_GROUPS if g in directory.groups_of(n)]
-        if "media_admin" in have:
-            return "Admin accounts cannot be suspended here. Remove the admin group in LLDAP first."
-        if not have:
-            return "That user has no media access to suspend."
-        with db.conn() as c:  # record first, so a half-finished suspend can still be reversed
-            c.execute("INSERT INTO suspensions(username, prev_groups, by_admin, reason, created_at) "
-                      "VALUES(?,?,?,?,?)", (n, ",".join(have), admin, reason.strip()[:200], db.now()))
-            db.audit(c, admin, "suspend", n, ",".join(have))
-        services.suspend_navidrome(n)
+            held = c.execute("SELECT prev_groups FROM suspensions WHERE username=?", (n,)).fetchone()
+        if held:
+            have = [g for g in held["prev_groups"].split(",") if g in MEDIA_GROUPS]
+        else:
+            have = [g for g in MEDIA_GROUPS if g in directory.groups_of(n)]
+            if "media_admin" in have:
+                return "Admin accounts cannot be suspended here. Remove the admin group in LLDAP first."
+            if not have:
+                return "That user has no media access to suspend."
+            # Rotate the native password first; if that fails, leave LLDAP access unchanged.
+            services.suspend_navidrome(n)
+            with db.conn() as c:
+                c.execute("INSERT INTO suspensions(username, prev_groups, by_admin, reason, created_at) "
+                          "VALUES(?,?,?,?,?)", (n, ",".join(have), admin, reason.strip()[:200], db.now()))
+                db.audit(c, admin, "suspend", n, ",".join(have))
+        current = directory.groups_of(n)
         for g in have:
-            directory.remove_from_group(n, g)
+            if g in current:
+                directory.remove_from_group(n, g)
         try:
             k = routeros.kick(n)
             return f"Suspended. Disconnected {k} Wi-Fi session(s). Jellyfin and other apps drop access at their next login check."
@@ -903,10 +908,12 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
             row = c.execute("SELECT prev_groups FROM suspensions WHERE username=?", (n,)).fetchone()
         if not row:
             return "That user is not suspended."
-        services.restore_navidrome(n)
+        current = directory.groups_of(n)
         for g in row["prev_groups"].split(","):
-            if g in MEDIA_GROUPS and g != "media_admin":
+            if g in MEDIA_GROUPS and g != "media_admin" and g not in current:
                 directory.add_to_group(n, g)
+        # Restore the user's saved credential only after LLDAP groups are restored.
+        services.restore_navidrome(n)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
