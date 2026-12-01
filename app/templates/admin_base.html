@@ -6,7 +6,10 @@
   <a href="/admin/users">Users</a>
   <a href="/admin/sessions">Sessions</a>
   <a href="/admin/audit">Audit</a>
-  <a href="/admin/logout">Log out ({{ admin }})</a>
+  <form class="inline" method="post" action="/admin/logout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="sm alt" type="submit">Log out ({{ admin }})</button>
+  </form>
 </nav>
 {% set cw = cert_warning() %}
 {% if cw %}<p class="card warn" role="alert"><b>Certificate:</b> {{ cw }}</p>{% endif %}

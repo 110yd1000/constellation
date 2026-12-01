@@ -315,6 +315,7 @@ def guest(request: Request, mac: str = Form("")):
     t = db.now()
     username = "guest-" + secrets.token_hex(3)
     with db.conn() as c:
+        c.execute("BEGIN IMMEDIATE")
         n = c.execute("SELECT COUNT(*) FROM guest_vouchers WHERE mac=? AND created_at>?",
                       (m, t - 86400)).fetchone()[0]
         if n >= config.S.guest_per_day:
@@ -476,17 +477,37 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
     bin_, bout = _octets(body, "Acct-Input-Octets", "Acct-Input-Gigawords"), \
         _octets(body, "Acct-Output-Octets", "Acct-Output-Gigawords")
     t = db.now()
+    try:
+        delay = max(0, min(int(attr(body, "Acct-Delay-Time", 0)), 86400))
+    except (TypeError, ValueError):
+        delay = 0
+    event_time = t - delay
     with db.conn() as c:
-        tier = c.execute("SELECT tier FROM login_tokens WHERE username=? AND used_at IS NOT NULL "
-                         "ORDER BY used_at DESC LIMIT 1", (user,)).fetchone()
-        c.execute(
-            "INSERT INTO sessions(acct_session_id, username, mac, ip, tier, start_at, stop_at, bytes_in, "
-            "bytes_out, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(acct_session_id) DO UPDATE SET bytes_in=excluded.bytes_in, "
-            "bytes_out=excluded.bytes_out, updated_at=excluded.updated_at, ip=excluded.ip, "
-            "stop_at=excluded.stop_at",
-            (sid, user, mac, ip, tier["tier"] if tier else "", t, t if status == "Stop" else None,
-             bin_, bout, t))
+        existing = c.execute("SELECT * FROM sessions WHERE acct_session_id=?", (sid,)).fetchone()
+        if existing:
+            # A Stop is terminal. Delayed Interim/Start packets cannot resurrect the session.
+            if existing["stop_at"] is not None or event_time < existing["updated_at"]:
+                return {}
+            tier_value = existing["tier"] or ""
+            started = existing["start_at"]
+        else:
+            token = c.execute(
+                "SELECT tier FROM login_tokens WHERE username=? AND mac=? AND used_at IS NOT NULL "
+                "ORDER BY used_at DESC LIMIT 1", (user, mac)).fetchone()
+            tier_value = token["tier"] if token else ""
+            started = event_time
+        stop_time = event_time if status == "Stop" else None
+        if existing:
+            c.execute(
+                "UPDATE sessions SET bytes_in=?, bytes_out=?, updated_at=?, ip=?, "
+                "stop_at=CASE WHEN ?='Stop' THEN ? ELSE stop_at END "
+                "WHERE acct_session_id=? AND stop_at IS NULL AND updated_at<=?",
+                (bin_, bout, event_time, ip, status, stop_time, sid, event_time))
+        else:
+            c.execute(
+                "INSERT INTO sessions(acct_session_id, username, mac, ip, tier, start_at, stop_at, "
+                "bytes_in, bytes_out, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (sid, user, mac, ip, tier_value, started, stop_time, bin_, bout, event_time))
     return {}
 
 
@@ -738,8 +759,10 @@ def admin_login(request: Request, username: str = Form(""), password: str = Form
     return RedirectResponse("/admin/signups", status_code=303)
 
 
-@app.get("/admin/logout")
-def admin_logout(request: Request):
+@app.post("/admin/logout")
+def admin_logout(request: Request, csrf: str = Form("")):
+    if not sec.eq(csrf, request.session.get("csrf", "")):
+        return admin_notice(request, "Page expired", "Reload the page and try again.", 403)
     end_session(request, ADMIN_KEYS)
     return RedirectResponse("/admin/login", status_code=303)
 
@@ -838,6 +861,7 @@ def admin_password(request: Request, name: str, csrf: str = Form(""), new_passwo
         if not 10 <= len(new_password) <= 128:
             return "Password must be 10-128 characters."
         directory.set_password(n, new_password)
+        directory.navidrome_update_password(n, new_password)
         with db.conn() as c:
             db.audit(c, admin, "password-reset", n)
     return _user_action(request, name, csrf, run)
@@ -863,6 +887,7 @@ def admin_suspend(request: Request, name: str, csrf: str = Form(""), reason: str
             db.audit(c, admin, "suspend", n, ",".join(have))
         for g in have:
             directory.remove_from_group(n, g)
+        directory.navidrome_set_disabled(n, True)
         try:
             k = routeros.kick(n)
             return f"Suspended. Disconnected {k} Wi-Fi session(s). Jellyfin and other apps drop access at their next login check."
@@ -881,6 +906,7 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
         for g in row["prev_groups"].split(","):
             if g in MEDIA_GROUPS and g != "media_admin":
                 directory.add_to_group(n, g)
+        directory.navidrome_set_disabled(n, False)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
@@ -910,13 +936,13 @@ def admin_audit(request: Request, who: str = "", action: str = ""):
 @app.post("/admin/users/{name}/delete")
 def admin_delete(request: Request, name: str, csrf: str = Form("")):
     def run(admin, n):
+        directory.navidrome_delete(n)
         directory.delete_user(n)
         with db.conn() as c:
             c.execute("DELETE FROM signups WHERE username=?", (n,))
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "user-deleted", n)
-        return ("User deleted." + _disconnect(admin, n)
-                + " Remove the Navidrome account by hand until phase 5 adds sync.")
+        return "User deleted from LLDAP and Navidrome." + _disconnect(admin, n)
     return _user_action(request, name, csrf, run)
 
 

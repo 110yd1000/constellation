@@ -1,9 +1,11 @@
 """Approval and rejection of sign-ups. Each step is saved, so a retry resumes where it stopped."""
 import logging
+import threading
 
 from . import db, directory, security as sec
 
 log = logging.getLogger("portal.services")
+_APPROVAL_LOCK = threading.RLock()
 
 
 def _stage(sid: str, stage: int) -> int:
@@ -14,6 +16,11 @@ def _stage(sid: str, stage: int) -> int:
 
 def approve(sid: str, admin: str, internet: bool):
     """Return None on success, or an error message (the sign-up stays pending)."""
+    with _APPROVAL_LOCK:
+        return _approve_locked(sid, admin, internet)
+
+
+def _approve_locked(sid: str, admin: str, internet: bool):
     with db.conn() as c:
         r = c.execute("SELECT * FROM signups WHERE id=?", (sid,)).fetchone()
     if not r or r["status"] != "pending" or not r["password_enc"]:
@@ -53,15 +60,25 @@ def approve(sid: str, admin: str, internet: bool):
 
 
 def reject(sid: str, admin: str, reason: str):
+    with _APPROVAL_LOCK:
+        return _reject_locked(sid, admin, reason)
+
+
+def _reject_locked(sid: str, admin: str, reason: str):
     with db.conn() as c:
         r = c.execute("SELECT * FROM signups WHERE id=?", (sid,)).fetchone()
     if not r or r["status"] != "pending":
         return "That request is not pending."
+    if r["stage"] >= 4:
+        try:
+            directory.navidrome_delete(r["username"])
+        except directory.DirectoryError as e:
+            return f"Could not remove the partly created Navidrome user: {e}"
     if r["stage"] >= 1:  # a half-finished approval left an LLDAP user behind
         try:
             directory.delete_user(r["username"])
         except directory.DirectoryError as e:
-            return f"Could not remove the partly created user: {e}"
+            return f"Could not remove the partly created LLDAP user: {e}"
     with db.conn() as c:
         c.execute(
             "UPDATE signups SET status='rejected', password_enc=NULL, reason=?, error=NULL, "

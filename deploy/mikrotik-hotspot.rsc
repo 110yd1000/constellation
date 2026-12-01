@@ -76,6 +76,11 @@
 :foreach n in={"10.0.0.0/8";"172.16.0.0/12";"192.168.0.0/16";"100.64.0.0/10"} do={
     /ip firewall address-list add list=media-private address=$n comment="media tiers"
 }
+# A kicked/revoked client loses its dynamic tier address-list entry. Drop it before conntrack
+# acceptance so established flows cannot outlive the Hotspot session.
+/ip firewall filter add chain=media-tiers src-address-list=!media-guest src-address-list=!media-member \
+    src-address-list=!media-internet src-address-list=!media-admin action=drop \
+    comment="media tiers: no active tier"
 /ip firewall filter add chain=media-tiers connection-state=established,related action=accept \
     comment="media tiers: replies"
 /ip firewall filter add chain=media-tiers dst-address-list=media-services protocol=tcp dst-port=80,443 \

@@ -266,6 +266,11 @@ def test_accounting_and_admin_ip_from_session(client, monkeypatch):
     assert row["tier"] == "admin" and row["bytes_out"] == 5000 + (1 << 32) and row["stop_at"] is None
     stop = {**acct, "Acct-Status-Type": "Stop"}
     radius(client, "boss", "", path="accounting", extra=stop)
+    # A delayed Interim-Update after Stop must not reopen the session.
+    radius(client, "boss", "", path="accounting", extra=interim)
+    with db.conn() as c:
+        stopped = c.execute("SELECT stop_at FROM sessions WHERE acct_session_id='81700001'").fetchone()
+    assert stopped["stop_at"] is not None
     client.test_ip = "10.20.1.77"
     assert client.get("/admin/login").status_code == 403  # session ended
 
@@ -779,3 +784,16 @@ def test_navidrome_calls_trust_the_media_ca(tmp_path, monkeypatch):
     assert ((("commonName", "Media LAN test CA"),),) in subjects
     monkeypatch.setattr(config.S, "ca_file", str(tmp_path / "missing.crt"))
     assert isinstance(directory._tls(), ssl.SSLContext)  # no media CA yet: system CAs only
+
+
+
+def test_admin_logout_requires_post_and_csrf(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    page = client.get("/admin/signups")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    assert client.get("/admin/logout").status_code == 405
+    assert client.post("/admin/logout").status_code == 403
+    assert client.post("/admin/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303

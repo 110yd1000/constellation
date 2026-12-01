@@ -169,20 +169,94 @@ def _tls():
     return ctx
 
 
-def navidrome_create(username: str, password: str, email: str) -> None:
+def _navidrome_client():
+    """Authenticate to the local Navidrome API with certificate verification enabled."""
     s = config.S
     if not s.navidrome_api_url:
-        return
-    tls = _tls()
+        return None
     try:
         r = httpx.post(f"{s.navidrome_api_url}/auth/login",
-                       json={"username": s.navidrome_admin, "password": s.navidrome_pass}, timeout=5, verify=tls)
+                       json={"username": s.navidrome_admin, "password": s.navidrome_pass},
+                       timeout=5, verify=_tls())
         r.raise_for_status()
         token = r.json()["token"]
-        r = httpx.post(f"{s.navidrome_api_url}/api/user", headers={"X-ND-Authorization": f"Bearer {token}"},
-                       json={"userName": username, "name": username, "email": email,
-                             "password": password, "isAdmin": False}, timeout=8, verify=tls)
+        return httpx.Client(base_url=s.navidrome_api_url,
+                            headers={"X-ND-Authorization": f"Bearer {token}"},
+                            timeout=8, verify=_tls())
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        raise DirectoryError(f"Navidrome request failed: {e}") from e
-    if r.status_code >= 300 and "already" not in r.text.lower() and "unique" not in r.text.lower():
-        raise DirectoryError(f"Navidrome refused the account ({r.status_code}): {r.text[:200]}")
+        raise DirectoryError(f"Navidrome authentication failed: {e}") from e
+
+
+def _navidrome_user(client, username: str):
+    try:
+        r = client.get("/api/user")
+        r.raise_for_status()
+        users = r.json()
+        if isinstance(users, dict):
+            users = users.get("data", users.get("users", []))
+        return next((u for u in users if u.get("userName") == username), None)
+    except (httpx.HTTPError, ValueError, TypeError) as e:
+        raise DirectoryError(f"Navidrome user lookup failed for {username}: {e}") from e
+
+
+def navidrome_create(username: str, password: str, email: str) -> None:
+    """Create or reconcile a user; only a confirmed successful API response advances approval."""
+    client = _navidrome_client()
+    if client is None:
+        return
+    try:
+        user = _navidrome_user(client, username)
+        payload = {"userName": username, "name": username, "email": email,
+                   "password": password, "isAdmin": False, "isDisabled": False}
+        r = client.put(f"/api/user/{user['id']}", json=payload) if user else client.post("/api/user", json=payload)
+        r.raise_for_status()
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        raise DirectoryError(f"Navidrome account provisioning failed for {username}: {e}") from e
+    finally:
+        client.close()
+
+
+def navidrome_update_password(username: str, password: str) -> None:
+    client = _navidrome_client()
+    if client is None:
+        return
+    try:
+        user = _navidrome_user(client, username)
+        if not user:
+            raise DirectoryError(f"Navidrome account {username} does not exist")
+        r = client.put(f"/api/user/{user['id']}", json={"password": password})
+        r.raise_for_status()
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        raise DirectoryError(f"Navidrome password update failed for {username}: {e}") from e
+    finally:
+        client.close()
+
+
+def navidrome_set_disabled(username: str, disabled: bool) -> None:
+    client = _navidrome_client()
+    if client is None:
+        return
+    try:
+        user = _navidrome_user(client, username)
+        if user:
+            r = client.put(f"/api/user/{user['id']}", json={"isDisabled": bool(disabled)})
+            r.raise_for_status()
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        raise DirectoryError(f"Navidrome access update failed for {username}: {e}") from e
+    finally:
+        client.close()
+
+
+def navidrome_delete(username: str) -> None:
+    client = _navidrome_client()
+    if client is None:
+        return
+    try:
+        user = _navidrome_user(client, username)
+        if user:
+            r = client.delete(f"/api/user/{user['id']}")
+            r.raise_for_status()
+    except (httpx.HTTPError, KeyError, ValueError) as e:
+        raise DirectoryError(f"Navidrome account deletion failed for {username}: {e}") from e
+    finally:
+        client.close()
