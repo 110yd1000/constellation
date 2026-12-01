@@ -250,7 +250,11 @@ def test_accounting_and_admin_ip_from_session(client, monkeypatch):
                                                  "mac": MAC}).text)
     j = radius(client, "boss", tok).json()
     assert j["reply:Mikrotik-Group"] == "admin" and "reply:Session-Timeout" not in j
+    # A later login on the same MAC must not change the tier attributed to this session.
+    st["groups"]["boss"] = ["media_members"]
+    client.post("/login", data={"username": "boss", "password": "adminpassword1", "mac": MAC})
     acct = {"Acct-Session-Id": "81700001", "Framed-IP-Address": "10.20.1.77",
+            "Class": {"type": "octets", "value": [main.sec.hash_token(tok)]},
             "Acct-Status-Type": {"type": "integer", "value": ["Start"]}}
     assert radius(client, "boss", "", path="accounting", extra=acct).status_code == 200
     # a device with a live admin session may open the admin pages
