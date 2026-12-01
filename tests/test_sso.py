@@ -77,12 +77,13 @@ def test_caddy_strips_browser_headers_before_asking_authelia(tmp_path):
 
 
 def test_router_names_every_app_host(tmp_path):
-    _, out = render(tmp_path, APP_HOSTS='"auth watch music books audiobooks"', PROXY_ADDRESS="10.9.8.7")
+    _, out = render(tmp_path, APP_HOSTS='"auth watch music books audiobooks"', PROXY_ADDRESS="10.9.8.7",
+                    AUTH_ADDRESS="10.9.8.6")
     rsc = (out / "mikrotik-sso.rsc").read_text()
     assert ':foreach h in={"auth";"watch";"music";"books";"audiobooks"} do={' in rsc
     assert ':local proxy "10.9.8.7"' in rsc and '($h . ".webmart.one")' in rsc
     override = (out / "authelia.override.conf").read_text()
-    assert "IPAddressAllow=localhost 10.9.8.7" in override
+    assert "IPAddressAllow=localhost 10.9.8.6 10.9.8.7" in override
 
 
 @pytest.mark.parametrize("key,bad", [

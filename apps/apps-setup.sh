@@ -93,7 +93,7 @@ if [ -e /dev/dri/renderD128 ]; then
     GPU_LINE="export RENDER_GID=$(stat -c %g /dev/dri/renderD128)"
     GPU_NOTE="Jellyfin can use the GPU (/dev/dri) for transcoding."
 else
-    GPU_NOTE="No /dev/dri in LXC 104: Jellyfin will transcode on the CPU (README, \"GPU transcoding\")."
+    GPU_NOTE="No /dev/dri in LXC 104: Jellyfin will transcode on the CPU (README, \"GPU transcoding\" under the LXC 104 section)."
 fi
 ENV_ABS="$(cd "$(dirname "$ENVFILE")" && pwd)/$(basename "$ENVFILE")"; ENV_ABS="${ENV_ABS#"$ROOT"}"
 install -d -m 755 "$ROOT/usr/local/bin"

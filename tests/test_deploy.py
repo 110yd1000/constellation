@@ -162,6 +162,82 @@ def test_bad_upstream_proxy_is_refused(tmp_path):
     assert r.returncode != 0 and "TRUSTED_PROXIES" in r.stderr
 
 
+# ---- Network access per tier (router script)
+
+def test_router_script_gets_tier_lists(tmp_path):
+    r, out = render_with(tmp_path, TRUSTED_PROXIES="127.0.0.1,10.0.0.11, 10.0.0.12",
+                         ADMIN_NETS="10.0.1.2/32, 10.0.0.61", HOTSPOT_NET="10.0.1.0/24")
+    assert r.returncode == 0, r.stderr
+    rsc = out("mikrotik-hotspot.rsc")
+    assert ':local hotspotNet "10.0.1.0/24"' in rsc
+    assert ':local services {"10.0.0.5";"10.0.0.11";"10.0.0.12"}' in rsc
+    assert ':local adminDevices {"10.0.1.2/32";"10.0.0.61"}' in rsc
+
+
+def test_router_script_defaults(tmp_path):
+    r, out = render_with(tmp_path)
+    assert r.returncode == 0, r.stderr
+    rsc = out("mikrotik-hotspot.rsc")
+    assert ':local hotspotNet "10.20.1.0/24"' in rsc
+    assert ':local services {"10.0.0.5"}' in rsc and ":local adminDevices {}" in rsc
+
+
+@pytest.mark.parametrize("key,bad", [
+    ("HOTSPOT_NET", "10.20.1.0"), ("HOTSPOT_NET", "10.20.1.0/33"), ("HOTSPOT_NET", "wifi"),
+    ("HOTSPOT_NET", "10.20.1.0/24|x"), ("ADMIN_NETS", "laptop"), ("ADMIN_NETS", "10.0.1.2/40"),
+])
+def test_bad_tier_network_is_refused(tmp_path, key, bad):
+    r, _ = render_with(tmp_path, **{key: bad})
+    assert r.returncode != 0 and key in r.stderr
+
+
+def test_router_script_enforces_tiers():
+    rsc = (DEPLOY / "mikrotik-hotspot.rsc").read_text()
+    # each tier's profile puts the device in its own address list
+    assert ':foreach t in={"guest";"member";"internet";"admin"} do={' in rsc
+    assert 'address-list=("media-" . $t)' in rsc
+    rules = [l for l in rsc.splitlines() if l.startswith("/ip firewall filter add chain=media-tiers")]
+    assert len(rules) == 5 and "action=drop" in rules[-1]
+    assert "src-address-list=media-admin action=accept" in rsc
+    assert "src-address-list=media-internet dst-address-list=!media-private" in rsc
+    assert "dst-address-list=media-services protocol=tcp dst-port=80,443" in rsc
+    assert "jump-target=media-tiers" in rsc and "src-address=$hotspotNet" in rsc
+
+
+def test_router_script_can_be_imported_again():
+    """A second /import must not fail on existing items or replace the secrets set on the router."""
+    check_import_again((DEPLOY / "mikrotik-hotspot.rsc").read_text())
+
+
+GUARDED = ("radius", "user", "user group", "ip hotspot user profile")  # added once, then only set
+REPLACED = ("ip hotspot walled-garden ip", "ip dns static", "ip firewall filter", "ip firewall address-list")
+ADD = re.compile(r"/(" + "|".join(sorted(GUARDED + REPLACED, key=len, reverse=True)) + r") add\b")
+
+
+def check_import_again(text):
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        for m in ADD.finditer(line):
+            kind = m.group(1)
+            if kind in GUARDED:
+                guard = line if ":if" in line[:m.start()] else lines[i - 1]
+                assert re.search(r":if \(\[:len \[/" + kind + r" find (name|comment)=", guard) and "] = 0) do={" in guard, line
+            else:
+                assert any(l.startswith(f"/{kind} remove [find where comment") for l in lines[:i]), line
+
+
+@pytest.mark.parametrize("old,new", [
+    ("/ip dns static remove [find where comment=\"media portal\"]", ""),
+    (":if ([:len [/user group find name=portal-kick]] = 0) do={ /user group add", "/user group add"),
+    ("/ip firewall address-list remove [find where comment=\"media tiers\"]", ""),
+])
+def test_import_check_catches_unguarded_add(old, new):
+    text = (DEPLOY / "mikrotik-hotspot.rsc").read_text()
+    assert old in text
+    with pytest.raises(AssertionError):
+        check_import_again(text.replace(old, new))
+
+
 def test_caddy_apply_installs_caddyfile(tmp_path):
     root = tmp_path / "root"
     (root / "etc/portal").mkdir(parents=True)
