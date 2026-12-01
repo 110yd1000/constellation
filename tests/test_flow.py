@@ -599,7 +599,9 @@ def test_admin_and_member_sessions_do_not_end_each_other(client, monkeypatch):
     assert client.get("/admin/users", follow_redirects=False).status_code == 200
     # and the other way round: admin log-in and log-out leave the member page alone
     _member_login(client, st, "root1", "adminpassword1")
-    client.get("/admin/logout")
+    page = client.get("/admin/users")
+    acsrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    client.post("/admin/logout", data={"csrf": acsrf})
     assert client.get("/admin/users", follow_redirects=False).status_code == 303
     assert client.get("/member").status_code == 200
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
@@ -707,7 +709,10 @@ def test_admin_logout_returns_to_admin_login(client, monkeypatch):
     st["groups"]["root1"] = ["media_admin"]
     client.test_ip = "10.20.1.2"
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
-    assert client.get("/admin/logout", follow_redirects=False).headers["location"] == "/admin/login"
+    page = client.get("/admin/signups")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = client.post("/admin/logout", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"] == "/admin/login"
 
 
 # ---- messages cannot be injected through the URL
