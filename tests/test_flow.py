@@ -268,7 +268,10 @@ def test_accounting_and_admin_ip_from_session(client, monkeypatch):
     with db.conn() as c:
         row = c.execute("SELECT * FROM sessions").fetchone()
     assert row["tier"] == "admin" and row["bytes_out"] == 5000 + (1 << 32) and row["stop_at"] is None
-    stop = {**acct, "Acct-Status-Type": "Stop"}
+    # Simulate a newer Interim being processed before a delayed Stop packet arrives.
+    with db.conn() as c:
+        c.execute("UPDATE sessions SET updated_at=? WHERE acct_session_id='81700001'", (db.now() + 10,))
+    stop = {**acct, "Acct-Status-Type": "Stop", "Acct-Delay-Time": {"type": "integer", "value": ["5"]}}
     radius(client, "boss", "", path="accounting", extra=stop)
     # A delayed Interim-Update after Stop must not reopen the session.
     radius(client, "boss", "", path="accounting", extra=interim)
