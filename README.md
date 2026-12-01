@@ -7,7 +7,7 @@ The router keeps no user data; the portal and LLDAP hold all of it. The member p
 
 ## Install (inside LXC 103, as root)
 
-    tar xzf media-portal-phase4-v3.tgz && cd portal
+    git clone https://github.com/110yd1000/constellation.git portal && cd portal
     bash deploy/install.sh
 
 Then, in this order:
@@ -18,7 +18,8 @@ Then, in this order:
    `SKIP_RESTART=1` in front (checks only), then again without it to apply.
 4. Turn on HTTPS for the login pages (see below). Do this before step 5 on an open Wi-Fi network,
    or passwords cross the air unencrypted.
-5. Apply `/etc/portal/generated/mikrotik-hotspot.rsc` on the router, upload
+5. Apply `/etc/portal/generated/mikrotik-hotspot.rsc` on the router (upload it, then
+   `/import file-name=mikrotik-hotspot.rsc`; see "Access tiers"), upload
    `/etc/portal/generated/hotspot-login.html` as `hotspot/login.html`, and add
    `/etc/portal/generated/Caddyfile-portal.snippet` to Caddy in LXC 101.
 6. Test: one guest login, one sign-up and approval, one admin disconnect, then the offline test.
@@ -135,11 +136,13 @@ apps, so not every app uses the browser sign-in the same way:
 
 Only members of `media_members` and `media_admin` get in anywhere. Every app also has a local
 `admin` account (password in `/etc/media-apps/secrets/admin_password`) that works without LLDAP or
-Authelia; `apps-setup.sh` creates these before the apps are reachable, so the first visitor cannot
-claim an app.
+Authelia; `apps-setup.sh` creates these as soon as each app starts, before Caddy sends anyone to it,
+so no visitor can claim an app (keep LXC 104's own address closed to the Wi-Fi, as the router's
+access tiers do).
 
 1. **Proxmox:** LXC 104 needs **nesting** and **keyctl** (Options > Features) for Docker. For GPU
-   transcoding, pass `/dev/dri` from the host into LXC 104 (the setup script uses it when present).
+   transcoding, pass `/dev/dri` from the host into LXC 104 (see "GPU transcoding" below; the setup
+   script uses it when present).
    The media files go in `MEDIA_DIR` (default `/srv/media`, subfolders `movies`, `tv`, `music`,
    `books`, `audiobooks`); the apps only read them.
 2. **LXC 102:** run `sso/authelia-setup.sh` again (with the updated `sso.env`, which now has
@@ -182,6 +185,22 @@ checked against LLDAP and its setup steps against a stand-in, so check one membe
 admin sign-in in Jellyfin first. Check on the real hardware: the Docker image tags in `apps.env`
 (`jellyfin/jellyfin:12.4` especially) and that GPU transcoding shows in Jellyfin's dashboard.
 
+The `photos.webmart.one` name already points at Caddy, but has no site until Immich (step 3).
+
+### GPU transcoding
+
+`apps-setup.sh` adds `docker-compose.gpu.yml` when `/dev/dri/renderD128` exists in LXC 104, and
+says at the end whether it found it. To give LXC 104 the host's Intel or AMD GPU, on the Proxmox host add to
+`/etc/pve/lxc/104.conf` (check the numbers with `ls -l /dev/dri` on the host):
+
+    lxc.cgroup2.devices.allow: c 226:* rwm
+    lxc.mount.entry: /dev/dri dev/dri none bind,optional,create=dir
+
+Restart LXC 104 and run `apps-setup.sh` again. Then, in Jellyfin, Dashboard > Playback >
+Transcoding: choose "Video Acceleration API (VAAPI)" (or Intel QuickSync) with device
+`/dev/dri/renderD128`. A film played at a lower quality should then show low CPU use in `top`.
+Without a GPU everything works; transcoding just uses the CPU.
+
 ## Upgrading an existing install
 
 Run `bash deploy/install.sh` again. It stops the portal, installs Caddy, moves the app to
@@ -222,7 +241,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `apps/docker-compose.yml`, `docker-compose.gpu.yml`, `apps.env.example` | The app stack (pinned versions), GPU addition, and its settings |
 | `apps/lldap-jellyfin-account.md` | The read-only LLDAP account Jellyfin needs |
 | `sso/Caddyfile-apps.snippet` | Template: the four app sites in Caddy on LXC 101 |
-| `tests/` | 133 tests, no network needed |
+| `tests/` | 146 tests, no network needed |
 
 ## Addresses
 
@@ -235,6 +254,38 @@ writes copies with your addresses to `/etc/portal/generated/`.
 Until HTTPS is set up, the router sends phones to the portal by IP address. Once `PUBLIC_URL` is set,
 it sends them to that name instead, which the router itself resolves to `PORTAL_ADDRESS`; the
 walled garden allows the portal's IP, so HTTPS works before login.
+
+## Access tiers
+
+The portal decides each Wi-Fi login's tier from the person's LLDAP groups (and suspensions) and sends
+it to the router with the login, together with its time limit and, for the internet tier, its speed
+limit. The router script (`mikrotik-hotspot.rsc`) only turns the tier into network access:
+
+| Tier | Who | Reaches from the Wi-Fi |
+| --- | --- | --- |
+| guest | guest logins | the portal and the app sites (HTTP and HTTPS); the apps refuse guests except the guest Jellyfin account |
+| member | `media_members` | the portal and the app sites |
+| internet | `media_internet` | the same, plus the internet (not the LAN machines) |
+| admin | `media_admin`, and the `ADMIN_NETS` devices | everything |
+
+"The app sites" means `PORTAL_ADDRESS` and the `TRUSTED_PROXIES` (Caddy on LXC 101), ports 80 and
+443. Everything else from `HOTSPOT_NET` (default `10.20.1.0/24`) is dropped, so the app containers'
+own ports on LXC 104 are closed to the Wi-Fi. Each hotspot user profile adds the device's address to
+an address list (`media-guest`, `media-member`, `media-internet`, `media-admin`) while it is logged
+in; the rules sit in their own firewall chain, `media-tiers`, entered from the top of the forward
+chain. Changing someone's group takes effect at their next login, or at once when the portal
+disconnects them (needs `ROUTER_URL` and `ROUTER_PASS`).
+
+Apply it with `/import file-name=mikrotik-hotspot.rsc` (pasting it line by line loses its
+variables). Importing it again after changing `portal.env` and running `deploy/render.sh` is safe: it
+replaces its own rules and lists and keeps the RADIUS secret and the `portal` user's password.
+Check on the router:
+
+    /ip firewall filter print where comment~"media tiers"
+    /ip firewall address-list print where list~"media-"
+
+Then, from a phone: as a member, an app site opens but `https://example.com` does not; as an
+internet-tier member, both open.
 
 ## Admin access
 
@@ -255,7 +306,7 @@ once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at th
 
 After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests land on the portal's own welcome page (`/welcome`).
 
-`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `NAVIDROME_URL`, `AUDIOBOOKSHELF_URL`, `KAVITA_URL`, `IMMICH_URL` and `NEXTCLOUD_URL` values publish those apps on the member page, in that order; blank values stay hidden. `NAVIDROME_URL` is also the address used to create Navidrome accounts on approval, so it can be the `https://….media.lan` address members open (the portal trusts the media CA in `CA_FILE` for that call). `GUEST_JELLYFIN_URL` adds an "Open Jellyfin" button to the guests' welcome page; the guest library and how guests sign in to it are set up in Jellyfin. Add the generated Caddy snippet to Caddy and reload it. Each media application retains its own authentication and authorization; the catalogue does not create SSO or provision accounts.
+`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `NAVIDROME_URL`, `AUDIOBOOKSHELF_URL`, `KAVITA_URL`, `IMMICH_URL` and `NEXTCLOUD_URL` values publish those apps on the member page, in that order; blank values stay hidden. Navidrome accounts are created on approval through `NAVIDROME_API_URL` (or `NAVIDROME_URL` when that is empty; the portal trusts the media CA in `CA_FILE` for that call). `GUEST_JELLYFIN_URL` adds an "Open Jellyfin" button to the guests' welcome page; the guest library and how guests sign in to it are set up in Jellyfin. Add the generated Caddy snippet to Caddy and reload it. How members sign in to each app (single sign-on through Authelia, or LDAP for Jellyfin) is described under "Single sign-on for the media apps" and "Media apps on LXC 104".
 
 Members who are already online (so the router no longer shows them the Wi-Fi login page) sign in at `/member/login` with their LLDAP username and password; the same lockout as the Wi-Fi login applies. Signing out of the member page does not affect the Wi-Fi connection, and the member and admin pages keep separate sign-ins in the same browser.
 
