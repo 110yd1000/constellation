@@ -241,7 +241,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `apps/docker-compose.yml`, `docker-compose.gpu.yml`, `apps.env.example` | The app stack (pinned versions), GPU addition, and its settings |
 | `apps/lldap-jellyfin-account.md` | The read-only LLDAP account Jellyfin needs |
 | `sso/Caddyfile-apps.snippet` | Template: the four app sites in Caddy on LXC 101 |
-| `tests/` | 146 tests, no network needed |
+| `tests/` | 150 tests, no network needed |
 
 ## Addresses
 
@@ -273,8 +273,10 @@ limit. The router script (`mikrotik-hotspot.rsc`) only turns the tier into netwo
 own ports on LXC 104 are closed to the Wi-Fi. Each hotspot user profile adds the device's address to
 an address list (`media-guest`, `media-member`, `media-internet`, `media-admin`) while it is logged
 in; the rules sit in their own firewall chain, `media-tiers`, entered from the top of the forward
-chain. Changing someone's group takes effect at their next login, or at once when the portal
+chain. A device that is not logged in (or was disconnected) has no tier, and the router drops its traffic even on connections that were already open. Changing someone's group takes effect at their next login, or at once when the portal
 disconnects them (needs `ROUTER_URL` and `ROUTER_PASS`).
+
+Suspending a member also locks their Navidrome password; unsuspending restores it. For members approved before this was tracked, the portal cannot know their old music-app password, so after unsuspending, reset their password in the portal.
 
 Apply it with `/import file-name=mikrotik-hotspot.rsc` (pasting it line by line loses its
 variables). Importing it again after changing `portal.env` and running `deploy/render.sh` is safe: it

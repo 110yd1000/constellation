@@ -835,3 +835,56 @@ def test_navidrome_password_vault_rotates_and_restores(monkeypatch, client):
                         ("vault-user",)).fetchone()
     assert row["suspended"] == 0
     config.S.navidrome_api_url = ""
+
+
+def test_member_approved_before_credentials_were_tracked(monkeypatch, client):
+    """No saved row: reset updates the existing account; suspend locks it; unsuspend asks for a reset."""
+    from app import services
+    config.S.navidrome_api_url = "http://navidrome.test"
+    changed, exists = [], {"old-member": True, "no-account": False}
+    monkeypatch.setattr(directory, "navidrome_update_password", lambda u, p: changed.append((u, p)))
+    monkeypatch.setattr(directory, "navidrome_exists", lambda u: exists[u])
+
+    services.suspend_navidrome("no-account")           # nothing to lock, must not fail
+    services.update_navidrome_password("no-account", "x" * 12)
+    assert changed == []
+
+    services.suspend_navidrome("old-member")
+    assert len(changed) == 1 and changed[0][1] != ""
+    with db.conn() as c:
+        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+                        ("old-member",)).fetchone()
+    assert row["suspended"] == 1 and main.sec.decrypt(row["password_enc"]) == ""
+    note = services.restore_navidrome("old-member")
+    assert "reset their password" in note and len(changed) == 1  # the locked password stays until reset
+    services.update_navidrome_password("old-member", "brand-new-pass")
+    assert changed[-1] == ("old-member", "brand-new-pass")
+    with db.conn() as c:
+        row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?", ("old-member",)).fetchone()
+    assert row["suspended"] == 0
+    config.S.navidrome_api_url = ""
+
+
+def test_router_disconnect_accepts_the_routers_self_signed_certificate(monkeypatch):
+    seen = {}
+
+    class FakeClient:
+        def __init__(self, **kw):
+            seen.update(kw)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, path):
+            class R:
+                def raise_for_status(self): pass
+                def json(self): return []
+            return R()
+
+    monkeypatch.setattr(config.S, "router_url", "https://10.20.0.1", raising=False)
+    monkeypatch.setattr(config.S, "router_pass", "x", raising=False)
+    monkeypatch.setattr(routeros.httpx, "Client", FakeClient)
+    assert routeros.kick("bob") == 0 and seen["verify"] is False

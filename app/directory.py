@@ -247,3 +247,13 @@ def navidrome_delete(username: str) -> None:
         raise DirectoryError(f"Navidrome account deletion failed for {username}: {e}") from e
     finally:
         client.close()
+
+
+def navidrome_exists(username: str) -> bool:
+    client = _navidrome_client()
+    if client is None:
+        return False
+    try:
+        return _navidrome_user(client, username) is not None
+    finally:
+        client.close()

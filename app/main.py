@@ -932,11 +932,11 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
             if g in MEDIA_GROUPS and g != "media_admin" and g not in current:
                 directory.add_to_group(n, g)
         # Restore the user's saved credential only after LLDAP groups are restored.
-        services.restore_navidrome(n)
+        note = services.restore_navidrome(n)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
-        return "Access restored."
+        return "Access restored." + note
     return _user_action(request, name, csrf, run)
 
 

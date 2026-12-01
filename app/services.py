@@ -29,49 +29,61 @@ def _save_navidrome_password(username: str, password: str, suspended=None) -> No
 
 
 def update_navidrome_password(username: str, password: str) -> None:
-    """Synchronise a password reset without re-enabling a suspended native account."""
+    """Synchronise a password reset without re-enabling a suspended native account.
+
+    Members approved before credentials were tracked have no saved row: their Navidrome account
+    (if it exists) is simply updated and tracked from now on."""
     if not config.S.navidrome_api_url:
         return
     with db.conn() as c:
         row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
                         (username,)).fetchone()
-    if not row:
-        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}")
-    if not row["suspended"]:
-        directory.navidrome_update_password(username, password)
-    _save_navidrome_password(username, password)
+    if row and row["suspended"]:
+        _save_navidrome_password(username, password)
+        return
+    if not row and not directory.navidrome_exists(username):
+        return  # never had a Navidrome account; Navidrome makes one at the first web sign-in
+    directory.navidrome_update_password(username, password)
+    _save_navidrome_password(username, password, suspended=False)
 
 
 def suspend_navidrome(username: str) -> None:
     if not config.S.navidrome_api_url:
         return
     with db.conn() as c:
-        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+        row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
                         (username,)).fetchone()
-    if not row:
-        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}; refusing partial suspension")
-    if row["suspended"]:
+    if row and row["suspended"]:
         return
+    if not row and not directory.navidrome_exists(username):
+        return  # nothing to lock
     # Password changes invalidate existing Navidrome tokens.
     directory.navidrome_update_password(username, secrets.token_urlsafe(48))
-    with db.conn() as c:
-        c.execute("UPDATE navidrome_credentials SET suspended=1,updated_at=? WHERE username=?",
-                  (db.now(), username))
+    if row:
+        with db.conn() as c:
+            c.execute("UPDATE navidrome_credentials SET suspended=1,updated_at=? WHERE username=?",
+                      (db.now(), username))
+    else:  # old account: its password was never saved, so an empty one marks "needs a reset"
+        _save_navidrome_password(username, "", suspended=True)
 
 
-def restore_navidrome(username: str) -> None:
+def restore_navidrome(username: str) -> str:
+    """Return a note for the admin when the member's music-app password needs resetting."""
     if not config.S.navidrome_api_url:
-        return
+        return ""
     with db.conn() as c:
         row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
                         (username,)).fetchone()
-    if not row:
-        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}")
-    if row["suspended"]:
-        directory.navidrome_update_password(username, sec.decrypt(row["password_enc"]))
-        with db.conn() as c:
-            c.execute("UPDATE navidrome_credentials SET suspended=0,updated_at=? WHERE username=?",
-                      (db.now(), username))
+    if not row or not row["suspended"]:
+        return ""
+    saved = sec.decrypt(row["password_enc"])
+    if saved:
+        directory.navidrome_update_password(username, saved)
+    with db.conn() as c:
+        c.execute("UPDATE navidrome_credentials SET suspended=0,updated_at=? WHERE username=?",
+                  (db.now(), username))
+    return "" if saved else " Their music-app (Navidrome) password was locked: reset their password to set a new one."
+
 
 def approve(sid: str, admin: str, internet: bool):
     """Return None on success, or an error message (the sign-up stays pending)."""

@@ -57,7 +57,7 @@ fi
 NEW_LDAP_PASSWORD=""
 if [ -n "${JELLYFIN_LDAP_PASSWORD:-}" ]; then
     # Replace atomically: the existing secret is mode 0400 on repeat runs.
-    tmp="$SECRETS/.jellyfin_ldap_password.$"
+    tmp="$SECRETS/.jellyfin_ldap_password.$$"
     (umask 077; printf '%s' "$JELLYFIN_LDAP_PASSWORD" > "$tmp")
     mv -f "$tmp" "$SECRETS/jellyfin_ldap_password"
 elif [ ! -s "$SECRETS/jellyfin_ldap_password" ]; then
