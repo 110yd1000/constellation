@@ -250,7 +250,11 @@ def test_accounting_and_admin_ip_from_session(client, monkeypatch):
                                                  "mac": MAC}).text)
     j = radius(client, "boss", tok).json()
     assert j["reply:Mikrotik-Group"] == "admin" and "reply:Session-Timeout" not in j
+    # A later login on the same MAC must not change the tier attributed to this session.
+    st["groups"]["boss"] = ["media_members"]
+    client.post("/login", data={"username": "boss", "password": "adminpassword1", "mac": MAC})
     acct = {"Acct-Session-Id": "81700001", "Framed-IP-Address": "10.20.1.77",
+            "Class": {"type": "octets", "value": [main.sec.hash_token(tok)]},
             "Acct-Status-Type": {"type": "integer", "value": ["Start"]}}
     assert radius(client, "boss", "", path="accounting", extra=acct).status_code == 200
     # a device with a live admin session may open the admin pages
@@ -264,8 +268,16 @@ def test_accounting_and_admin_ip_from_session(client, monkeypatch):
     with db.conn() as c:
         row = c.execute("SELECT * FROM sessions").fetchone()
     assert row["tier"] == "admin" and row["bytes_out"] == 5000 + (1 << 32) and row["stop_at"] is None
-    stop = {**acct, "Acct-Status-Type": "Stop"}
+    # Simulate a newer Interim being processed before a delayed Stop packet arrives.
+    with db.conn() as c:
+        c.execute("UPDATE sessions SET updated_at=? WHERE acct_session_id='81700001'", (db.now() + 10,))
+    stop = {**acct, "Acct-Status-Type": "Stop", "Acct-Delay-Time": {"type": "integer", "value": ["5"]}}
     radius(client, "boss", "", path="accounting", extra=stop)
+    # A delayed Interim-Update after Stop must not reopen the session.
+    radius(client, "boss", "", path="accounting", extra=interim)
+    with db.conn() as c:
+        stopped = c.execute("SELECT stop_at FROM sessions WHERE acct_session_id='81700001'").fetchone()
+    assert stopped["stop_at"] is not None
     client.test_ip = "10.20.1.77"
     assert client.get("/admin/login").status_code == 403  # session ended
 
@@ -587,7 +599,9 @@ def test_admin_and_member_sessions_do_not_end_each_other(client, monkeypatch):
     assert client.get("/admin/users", follow_redirects=False).status_code == 200
     # and the other way round: admin log-in and log-out leave the member page alone
     _member_login(client, st, "root1", "adminpassword1")
-    client.get("/admin/logout")
+    page = client.get("/admin/users")
+    acsrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    client.post("/admin/logout", data={"csrf": acsrf})
     assert client.get("/admin/users", follow_redirects=False).status_code == 303
     assert client.get("/member").status_code == 200
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
@@ -695,7 +709,10 @@ def test_admin_logout_returns_to_admin_login(client, monkeypatch):
     st["groups"]["root1"] = ["media_admin"]
     client.test_ip = "10.20.1.2"
     client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
-    assert client.get("/admin/logout", follow_redirects=False).headers["location"] == "/admin/login"
+    page = client.get("/admin/signups")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    r = client.post("/admin/logout", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"] == "/admin/login"
 
 
 # ---- messages cannot be injected through the URL
@@ -779,3 +796,42 @@ def test_navidrome_calls_trust_the_media_ca(tmp_path, monkeypatch):
     assert ((("commonName", "Media LAN test CA"),),) in subjects
     monkeypatch.setattr(config.S, "ca_file", str(tmp_path / "missing.crt"))
     assert isinstance(directory._tls(), ssl.SSLContext)  # no media CA yet: system CAs only
+
+
+
+def test_admin_logout_requires_post_and_csrf(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"root1": "adminpassword1"})
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    page = client.get("/admin/signups")
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+    assert client.get("/admin/logout").status_code == 405
+    assert client.post("/admin/logout").status_code == 403
+    assert client.post("/admin/logout", data={"csrf": csrf}, follow_redirects=False).status_code == 303
+
+
+
+def test_navidrome_password_vault_rotates_and_restores(monkeypatch, client):
+    from app import services
+    config.S.navidrome_api_url = "http://navidrome.test"
+    changed = []
+    monkeypatch.setattr(directory, "navidrome_update_password", lambda u, p: changed.append((u, p)))
+    with db.conn() as c:
+        c.execute("INSERT INTO navidrome_credentials(username,password_enc,suspended,updated_at) "
+                  "VALUES(?,?,0,?)", ("vault-user", main.sec.encrypt("original-password"), db.now()))
+    services.suspend_navidrome("vault-user")
+    assert len(changed) == 1 and changed[0][0] == "vault-user"
+    assert changed[0][1] != "original-password"
+    with db.conn() as c:
+        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+                        ("vault-user",)).fetchone()
+    assert row["suspended"] == 1
+    assert main.sec.decrypt(row["password_enc"]) == "original-password"
+    services.restore_navidrome("vault-user")
+    assert changed[-1] == ("vault-user", "original-password")
+    with db.conn() as c:
+        row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
+                        ("vault-user",)).fetchone()
+    assert row["suspended"] == 0
+    config.S.navidrome_api_url = ""
