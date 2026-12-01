@@ -1,8 +1,9 @@
 """Approval and rejection of sign-ups. Each step is saved, so a retry resumes where it stopped."""
 import logging
+import secrets
 import threading
 
-from . import db, directory, security as sec
+from . import config, db, directory, security as sec
 
 log = logging.getLogger("portal.services")
 _APPROVAL_LOCK = threading.RLock()
@@ -13,6 +14,64 @@ def _stage(sid: str, stage: int) -> int:
         c.execute("UPDATE signups SET stage=? WHERE id=?", (stage, sid))
     return stage
 
+
+
+def _save_navidrome_password(username: str, password: str, suspended=None) -> None:
+    with db.conn() as c:
+        current = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
+                            (username,)).fetchone()
+        flag = int(current["suspended"]) if current and suspended is None else int(bool(suspended))
+        c.execute(
+            "INSERT INTO navidrome_credentials(username,password_enc,suspended,updated_at) "
+            "VALUES(?,?,?,?) ON CONFLICT(username) DO UPDATE SET password_enc=excluded.password_enc, "
+            "suspended=excluded.suspended, updated_at=excluded.updated_at",
+            (username, sec.encrypt(password), flag, db.now()))
+
+
+def update_navidrome_password(username: str, password: str) -> None:
+    """Synchronise a password reset without re-enabling a suspended native account."""
+    if not config.S.navidrome_api_url:
+        return
+    with db.conn() as c:
+        row = c.execute("SELECT suspended FROM navidrome_credentials WHERE username=?",
+                        (username,)).fetchone()
+    if not row:
+        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}")
+    if not row["suspended"]:
+        directory.navidrome_update_password(username, password)
+    _save_navidrome_password(username, password)
+
+
+def suspend_navidrome(username: str) -> None:
+    if not config.S.navidrome_api_url:
+        return
+    with db.conn() as c:
+        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+                        (username,)).fetchone()
+    if not row:
+        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}; refusing partial suspension")
+    if row["suspended"]:
+        return
+    # Password changes invalidate existing Navidrome tokens.
+    directory.navidrome_update_password(username, secrets.token_urlsafe(48))
+    with db.conn() as c:
+        c.execute("UPDATE navidrome_credentials SET suspended=1,updated_at=? WHERE username=?",
+                  (db.now(), username))
+
+
+def restore_navidrome(username: str) -> None:
+    if not config.S.navidrome_api_url:
+        return
+    with db.conn() as c:
+        row = c.execute("SELECT password_enc,suspended FROM navidrome_credentials WHERE username=?",
+                        (username,)).fetchone()
+    if not row:
+        raise directory.DirectoryError(f"No managed Navidrome credential exists for {username}")
+    if row["suspended"]:
+        directory.navidrome_update_password(username, sec.decrypt(row["password_enc"]))
+        with db.conn() as c:
+            c.execute("UPDATE navidrome_credentials SET suspended=0,updated_at=? WHERE username=?",
+                      (db.now(), username))
 
 def approve(sid: str, admin: str, internet: bool):
     """Return None on success, or an error message (the sign-up stays pending)."""
@@ -44,6 +103,8 @@ def _approve_locked(sid: str, admin: str, internet: bool):
             stage = _stage(sid, 3)
         if stage < 4:
             directory.navidrome_create(u, password, r["email"])
+            if config.S.navidrome_api_url:
+                _save_navidrome_password(u, password, suspended=False)
             stage = _stage(sid, 4)
     except Exception as e:  # keep the request pending and show the reason to the admin
         log.exception("approval of %s failed", u)
@@ -72,6 +133,8 @@ def _reject_locked(sid: str, admin: str, reason: str):
     if r["stage"] >= 4:
         try:
             directory.navidrome_delete(r["username"])
+            with db.conn() as c:
+                c.execute("DELETE FROM navidrome_credentials WHERE username=?", (r["username"],))
         except directory.DirectoryError as e:
             return f"Could not remove the partly created Navidrome user: {e}"
     if r["stage"] >= 1:  # a half-finished approval left an LLDAP user behind

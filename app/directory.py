@@ -207,7 +207,7 @@ def navidrome_create(username: str, password: str, email: str) -> None:
     try:
         user = _navidrome_user(client, username)
         payload = {"userName": username, "name": username, "email": email,
-                   "password": password, "isAdmin": False, "isDisabled": False}
+                   "password": password, "isAdmin": False}
         r = client.put(f"/api/user/{user['id']}", json=payload) if user else client.post("/api/user", json=payload)
         r.raise_for_status()
     except (httpx.HTTPError, KeyError, ValueError) as e:
@@ -228,21 +228,6 @@ def navidrome_update_password(username: str, password: str) -> None:
         r.raise_for_status()
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise DirectoryError(f"Navidrome password update failed for {username}: {e}") from e
-    finally:
-        client.close()
-
-
-def navidrome_set_disabled(username: str, disabled: bool) -> None:
-    client = _navidrome_client()
-    if client is None:
-        return
-    try:
-        user = _navidrome_user(client, username)
-        if user:
-            r = client.put(f"/api/user/{user['id']}", json={"isDisabled": bool(disabled)})
-            r.raise_for_status()
-    except (httpx.HTTPError, KeyError, ValueError) as e:
-        raise DirectoryError(f"Navidrome access update failed for {username}: {e}") from e
     finally:
         client.close()
 

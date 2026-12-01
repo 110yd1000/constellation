@@ -67,6 +67,12 @@ CREATE TABLE IF NOT EXISTS suspensions(
   reason TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS navidrome_credentials(
+  username TEXT PRIMARY KEY,
+  password_enc BLOB NOT NULL,
+  suspended INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_log(
   id INTEGER PRIMARY KEY,
   ts INTEGER NOT NULL,

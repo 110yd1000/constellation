@@ -861,7 +861,7 @@ def admin_password(request: Request, name: str, csrf: str = Form(""), new_passwo
         if not 10 <= len(new_password) <= 128:
             return "Password must be 10-128 characters."
         directory.set_password(n, new_password)
-        directory.navidrome_update_password(n, new_password)
+        services.update_navidrome_password(n, new_password)
         with db.conn() as c:
             db.audit(c, admin, "password-reset", n)
     return _user_action(request, name, csrf, run)
@@ -885,9 +885,9 @@ def admin_suspend(request: Request, name: str, csrf: str = Form(""), reason: str
             c.execute("INSERT INTO suspensions(username, prev_groups, by_admin, reason, created_at) "
                       "VALUES(?,?,?,?,?)", (n, ",".join(have), admin, reason.strip()[:200], db.now()))
             db.audit(c, admin, "suspend", n, ",".join(have))
+        services.suspend_navidrome(n)
         for g in have:
             directory.remove_from_group(n, g)
-        directory.navidrome_set_disabled(n, True)
         try:
             k = routeros.kick(n)
             return f"Suspended. Disconnected {k} Wi-Fi session(s). Jellyfin and other apps drop access at their next login check."
@@ -903,10 +903,10 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
             row = c.execute("SELECT prev_groups FROM suspensions WHERE username=?", (n,)).fetchone()
         if not row:
             return "That user is not suspended."
+        services.restore_navidrome(n)
         for g in row["prev_groups"].split(","):
             if g in MEDIA_GROUPS and g != "media_admin":
                 directory.add_to_group(n, g)
-        directory.navidrome_set_disabled(n, False)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
@@ -939,6 +939,7 @@ def admin_delete(request: Request, name: str, csrf: str = Form("")):
         directory.navidrome_delete(n)
         directory.delete_user(n)
         with db.conn() as c:
+            c.execute("DELETE FROM navidrome_credentials WHERE username=?", (n,))
             c.execute("DELETE FROM signups WHERE username=?", (n,))
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "user-deleted", n)
