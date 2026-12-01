@@ -488,8 +488,10 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
     with db.conn() as c:
         existing = c.execute("SELECT * FROM sessions WHERE acct_session_id=?", (sid,)).fetchone()
         if existing:
-            # A Stop is terminal. Delayed Interim/Start packets cannot resurrect the session.
-            if existing["stop_at"] is not None or event_time < existing["updated_at"]:
+            # A Stop is terminal, even if its Acct-Delay-Time makes it older than the last Interim.
+            if existing["stop_at"] is not None:
+                return {}
+            if event_time < existing["updated_at"] and status != "Stop":
                 return {}
             tier_value = existing["tier"] or ""
             started = existing["start_at"]
@@ -508,11 +510,18 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
             started = event_time
         stop_time = event_time if status == "Stop" else None
         if existing:
-            c.execute(
-                "UPDATE sessions SET bytes_in=?, bytes_out=?, updated_at=?, ip=?, "
-                "stop_at=CASE WHEN ?='Stop' THEN ? ELSE stop_at END "
-                "WHERE acct_session_id=? AND stop_at IS NULL AND updated_at<=?",
-                (bin_, bout, event_time, ip, status, stop_time, sid, event_time))
+            if status == "Stop" and event_time < existing["updated_at"]:
+                # Delayed Stop still closes the session; do not roll counters or update time backwards.
+                c.execute(
+                    "UPDATE sessions SET stop_at=?, bytes_in=MAX(bytes_in,?), bytes_out=MAX(bytes_out,?) "
+                    "WHERE acct_session_id=? AND stop_at IS NULL",
+                    (event_time, bin_, bout, sid))
+            else:
+                c.execute(
+                    "UPDATE sessions SET bytes_in=?, bytes_out=?, updated_at=?, ip=?, "
+                    "stop_at=CASE WHEN ?='Stop' THEN ? ELSE stop_at END "
+                    "WHERE acct_session_id=? AND stop_at IS NULL AND updated_at<=?",
+                    (bin_, bout, event_time, ip, status, stop_time, sid, event_time))
         else:
             c.execute(
                 "INSERT INTO sessions(acct_session_id, username, mac, ip, tier, start_at, stop_at, "
