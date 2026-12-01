@@ -206,9 +206,11 @@ def navidrome_create(username: str, password: str, email: str) -> None:
         return
     try:
         user = _navidrome_user(client, username)
+        if user:
+            raise DirectoryError(f"Navidrome username {username} already exists; refusing to take over an unmanaged account")
         payload = {"userName": username, "name": username, "email": email,
                    "password": password, "isAdmin": False}
-        r = client.put(f"/api/user/{user['id']}", json=payload) if user else client.post("/api/user", json=payload)
+        r = client.post("/api/user", json=payload)
         r.raise_for_status()
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise DirectoryError(f"Navidrome account provisioning failed for {username}: {e}") from e
