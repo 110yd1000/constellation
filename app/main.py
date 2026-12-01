@@ -450,7 +450,10 @@ def radius_authorize(body: dict = Body(...), _: None = Depends(radius_guard)):
         db.audit(c, "radius", "accept" if good else "reject", user, mac)
     if not good:
         return JSONResponse({}, status_code=401)
-    return tier_attrs(row["tier"])
+    reply = tier_attrs(row["tier"])
+    # RADIUS Class is echoed by the NAS in accounting, binding the session to this exact ticket.
+    reply["reply:Class"] = row["token_hash"]
+    return reply
 
 
 STATUS = {1: "Start", 2: "Stop", 3: "Interim-Update"}
@@ -491,9 +494,16 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
             tier_value = existing["tier"] or ""
             started = existing["start_at"]
         else:
-            token = c.execute(
-                "SELECT tier FROM login_tokens WHERE username=? AND mac=? AND used_at IS NOT NULL "
-                "ORDER BY used_at DESC LIMIT 1", (user, mac)).fetchone()
+            class_id = str(attr(body, "Class")).strip()
+            token = None
+            if class_id and len(class_id) == 64 and all(ch in "0123456789abcdef" for ch in class_id.lower()):
+                token = c.execute(
+                    "SELECT tier FROM login_tokens WHERE token_hash=? AND username=? AND mac=? "
+                    "AND used_at IS NOT NULL", (class_id, user, mac)).fetchone()
+            if token is None:
+                token = c.execute(
+                    "SELECT tier FROM login_tokens WHERE username=? AND mac=? AND used_at IS NOT NULL "
+                    "AND used_at<=? ORDER BY used_at DESC LIMIT 1", (user, mac, event_time)).fetchone()
             tier_value = token["tier"] if token else ""
             started = event_time
         stop_time = event_time if status == "Stop" else None
