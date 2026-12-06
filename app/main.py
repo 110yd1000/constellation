@@ -289,12 +289,10 @@ def login(request: Request, username: str = Form(""), password: str = Form(""), 
         return render(request, "index.html", 401, mac=m, router_error=False,
                       error="Wrong username or password.")
     tier = directory.tier_for(groups)
+    if is_suspended(u):  # whatever groups the account holds right now
+        return render(request, "index.html", 403, mac=m, router_error=False,
+                      error="This account is suspended. Ask the administrator.")
     if tier is None:
-        with db.conn() as c:
-            held = c.execute("SELECT 1 FROM suspensions WHERE username=?", (u,)).fetchone()
-        if held:
-            return render(request, "index.html", 403, mac=m, router_error=False,
-                          error="This account is suspended. Ask the administrator.")
         return render(request, "index.html", 403, mac=m, router_error=False,
                       error="This account is not active yet.")
     clear_fail(u, ip)
@@ -694,10 +692,8 @@ def member_login(request: Request, username: str = Form(""), password: str = For
         with db.conn() as c:
             db.audit(c, ip, "member-login-failed", u)
         return render(request, "member_login.html", 401, error="Wrong username or password.", signed_out=False)
-    if not ({"media_members", "media_admin"} & groups):
-        with db.conn() as c:
-            held = c.execute("SELECT 1 FROM suspensions WHERE username=?", (u,)).fetchone()
-        error = ("This account is suspended. Ask the administrator." if held
+    if is_suspended(u) or not ({"media_members", "media_admin"} & groups):
+        error = ("This account is suspended. Ask the administrator." if is_suspended(u)
                  else "This account does not have member access yet.")
         return render(request, "member_login.html", 403, error=error, signed_out=False)
     clear_fail(u, ip)
@@ -833,8 +829,9 @@ def admin_users(request: Request):
         contacts = {r["username"]: r for r in c.execute("SELECT username, email, phone FROM signups "
                                                          "WHERE status='approved'")}
         held = {r["username"]: r for r in c.execute("SELECT * FROM suspensions")}
+    service = {u["id"] for u in users if is_service_account(u["id"], u["groups"])}
     return render(request, "admin_users.html", admin=user, csrf=request.session["csrf"], users=users,
-                  contacts=contacts, held=held, error=error, msg=take_flash(request, "admin"))
+                  contacts=contacts, held=held, service=service, error=error, msg=take_flash(request, "admin"))
 
 
 def _disconnect(admin: str, name: str) -> str:
@@ -850,6 +847,17 @@ def _disconnect(admin: str, name: str) -> str:
     return ""
 
 
+def is_suspended(username: str) -> bool:
+    with db.conn() as c:
+        return c.execute("SELECT 1 FROM suspensions WHERE username=?", (username,)).fetchone() is not None
+
+
+def is_service_account(name: str, groups) -> bool:
+    """LLDAP's own accounts and the read-only accounts Authelia and Jellyfin sign in with.
+    They are managed in LLDAP, never here: deleting or resetting one would break single sign-on."""
+    return name == "admin" or name == config.S.ldap_bind_user or any(g.startswith("lldap_") for g in groups)
+
+
 def _user_action(request: Request, name: str, csrf: str, fn):
     user, resp = admin_guard(request, csrf)
     if resp:
@@ -857,6 +865,8 @@ def _user_action(request: Request, name: str, csrf: str, fn):
     if not sec.valid_login_username(name) or name == user or name in ("admin", config.S.ldap_bind_user):
         return notice(request, "Not allowed", "That account cannot be changed here.", 403)
     try:
+        if is_service_account(name, directory.groups_of(name)):
+            return notice(request, "Not allowed", "That is a service account. Change it in LLDAP.", 403)
         msg = fn(user, name) or "Done."
     except directory.DirectoryError as e:
         msg = f"Failed: {e}"
@@ -867,6 +877,8 @@ def _user_action(request: Request, name: str, csrf: str, fn):
 @app.post("/admin/users/{name}/internet")
 def admin_internet(request: Request, name: str, csrf: str = Form(""), on: str = Form("0")):
     def run(admin, n):
+        if is_suspended(n):  # the saved groups are what Restore access gives back; do not bypass them
+            return "This account is suspended. Restore access first, then change its internet access."
         (directory.add_to_group if on == "1" else directory.remove_from_group)(n, "media_internet")
         with db.conn() as c:
             db.audit(c, admin, "internet-on" if on == "1" else "internet-off", n)
@@ -880,9 +892,16 @@ def admin_password(request: Request, name: str, csrf: str = Form(""), new_passwo
         if not 10 <= len(new_password) <= 128:
             return "Password must be 10-128 characters."
         directory.set_password(n, new_password)
-        services.update_navidrome_password(n, new_password)
+        problem = ""
+        try:
+            services.update_navidrome_password(n, new_password)
+        except directory.DirectoryError as e:
+            problem = str(e)
         with db.conn() as c:
-            db.audit(c, admin, "password-reset", n)
+            db.audit(c, admin, "password-reset", n, f"Navidrome not updated: {problem}" if problem else "")
+        if problem:
+            return ("The sign-in password was changed, but the Navidrome (music app) password was not: "
+                    f"{problem}. Reset it again once Navidrome is reachable.")
     return _user_action(request, name, csrf, run)
 
 

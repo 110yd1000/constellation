@@ -297,7 +297,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
 | `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
 | `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
-| `tests/` | 181 tests, no network needed |
+| `tests/` | 186 tests, no network needed |
 
 ## Addresses
 
@@ -353,6 +353,15 @@ only over HTTPS (`ADMIN_VIA_PROXY=1`, `COOKIE_SECURE=1` in `portal.env`).
 
 Deleting a user or changing their internet access disconnects their live Wi-Fi sessions
 once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at their next login.
+
+The Users page protects the accounts the system itself relies on: `admin`, the portal's bind user and
+anything in an `lldap_*` group (such as the `authelia` and `jellyfin` service accounts) show
+"Service account" and cannot be deleted, suspended or reset there; change them in LLDAP. A suspended
+person cannot be given internet access until they are restored, and cannot sign in even if the group
+is added to them by hand. A password reset that reaches LLDAP but not Navidrome says so and is
+recorded in the audit log. Sign-up requests left pending for 30 days are rejected like an admin would
+reject them, which also removes the half-made LLDAP and Navidrome accounts; if that cleanup fails the
+request stays pending and is tried again at the next daily run.
 
 ## Run the tests
 

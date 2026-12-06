@@ -921,3 +921,115 @@ def test_router_disconnect_accepts_the_routers_self_signed_certificate(monkeypat
     monkeypatch.setattr(config.S, "router_pass", "x", raising=False)
     monkeypatch.setattr(routeros.httpx, "Client", FakeClient)
     assert routeros.kick("bob") == 0 and seen["verify"] is False
+
+
+def _admin(client, st):
+    st["users"]["root1"] = "adminpassword1"
+    st["groups"]["root1"] = ["media_admin"]
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/login", data={"username": "root1", "password": "adminpassword1"})
+    return re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/users").text).group(1)
+
+
+def test_suspended_user_cannot_get_back_in_through_internet_group(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"gus": "guspassword12"})
+    st["groups"]["gus"] = ["media_members", "media_internet"]
+    csrf = _admin(client, st)
+    monkeypatch.setattr(routeros, "kick", lambda u, m="": 0)
+    r = client.post("/admin/users/gus/suspend", data={"csrf": csrf})
+    # the button is hidden and the route refuses
+    assert "/admin/users/gus/internet" not in client.get("/admin/users").text
+    r = client.post("/admin/users/gus/internet", data={"csrf": csrf, "on": "1"})  # follows the redirect
+    assert st["groups"]["gus"] == [] and "Restore access first" in r.text
+    # even if the group is added behind the portal's back, sign-in stays refused
+    st["groups"]["gus"] = ["media_internet"]
+    client.test_ip = "10.20.1.50"
+    r = client.post("/login", data={"username": "gus", "password": "guspassword12", "mac": MAC})
+    assert r.status_code == 403 and "suspended" in r.text
+    r = client.post("/member/login", data={"username": "gus", "password": "guspassword12"})
+    assert r.status_code in (401, 403) and "ember/dashboard" not in r.text
+    client.test_ip = "10.20.1.2"
+    client.post("/admin/users/gus/unsuspend", data={"csrf": csrf})
+
+
+def test_service_accounts_cannot_be_changed_from_the_users_page(client, monkeypatch):
+    st = fake_dir(monkeypatch, {"authelia": "x" * 14, "jellyfin": "y" * 14, "bob": "bobpassword12"})
+    st["groups"]["authelia"] = ["lldap_strict_readonly"]
+    st["groups"]["jellyfin"] = ["lldap_password_manager"]
+    st["groups"]["bob"] = ["media_members"]
+    csrf = _admin(client, st)
+    monkeypatch.setattr(routeros, "kick", lambda u, m="": 0)
+    for name in ("authelia", "jellyfin"):
+        for act, data in (("delete", {}), ("suspend", {}), ("internet", {"on": "1"}),
+                          ("password", {"new_password": "brand-new-password"})):
+            r = client.post(f"/admin/users/{name}/{act}", data={"csrf": csrf, **data})
+            assert r.status_code == 403, (name, act)
+        assert name in st["users"] and st["users"][name] in ("x" * 14, "y" * 14)
+    assert "media_internet" not in st["groups"]["authelia"]
+    assert client.post("/admin/users/admin/delete", data={"csrf": csrf}).status_code == 403
+    assert "Service account" in client.get("/admin/users").text
+    # normal users still work
+    client.post("/admin/users/bob/delete", data={"csrf": csrf})
+    assert "bob" not in st["users"]
+
+
+def _old_signup(sid, name, stage):
+    with db.conn() as c:
+        c.execute("INSERT INTO signups(id,username,email,phone,password_enc,stage,created_at) "
+                  "VALUES(?,?,'a@b.cc','1234567',x'00',?,?)", (sid, name, stage, db.now() - 40 * 86400))
+
+
+def _status(sid):
+    with db.conn() as c:
+        return c.execute("SELECT status,password_enc FROM signups WHERE id=?", (sid,)).fetchone()
+
+
+def test_expired_signup_removes_the_half_made_account(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch, {"half": "pw-pw-pw-pw", "navi": "pw-pw-pw-pw"})
+    deleted = []
+    monkeypatch.setattr(directory, "navidrome_delete", lambda u: deleted.append(u))
+    _old_signup("s0", "never-made", 0)
+    _old_signup("s3", "half", 3)
+    _old_signup("s4", "navi", 4)
+    services.purge()
+    assert all(_status(s)["status"] == "rejected" and _status(s)["password_enc"] is None
+               for s in ("s0", "s3", "s4"))
+    assert "half" not in st["users"] and "navi" not in st["users"]
+    assert deleted == ["navi"]
+
+
+def test_expired_signup_stays_pending_when_cleanup_fails_then_retries(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch, {"half": "pw-pw-pw-pw"})
+    real = directory.delete_user
+
+    def broken(u):
+        raise directory.DirectoryError("LLDAP down")
+    monkeypatch.setattr(directory, "delete_user", broken)
+    _old_signup("s3", "half", 3)
+    services.purge()
+    assert _status("s3")["status"] == "pending" and "half" in st["users"]
+    monkeypatch.setattr(directory, "delete_user", real)
+    services.purge()
+    assert _status("s3")["status"] == "rejected" and "half" not in st["users"]
+
+
+def test_password_reset_reports_a_navidrome_failure_and_audits_it(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch, {"bob": "bobpassword12"})
+    st["groups"]["bob"] = ["media_members"]
+    csrf = _admin(client, st)
+
+    def fail(u, p):
+        raise directory.DirectoryError("Navidrome unreachable")
+    monkeypatch.setattr(services, "update_navidrome_password", fail)
+    page = client.post("/admin/users/bob/password",
+                       data={"csrf": csrf, "new_password": "brand-new-password"}).text
+    assert st["users"]["bob"] == "brand-new-password"
+    assert "sign-in password was changed" in page and "Navidrome unreachable" in page
+    assert "Navidrome not updated" in client.get("/admin/audit?who=bob").text
+    # the normal path is unchanged
+    monkeypatch.setattr(services, "update_navidrome_password", lambda u, p: None)
+    r = client.post("/admin/users/bob/password", data={"csrf": csrf, "new_password": "another-new-password"})
+    assert "Done." in r.text
