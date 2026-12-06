@@ -1033,3 +1033,137 @@ def test_password_reset_reports_a_navidrome_failure_and_audits_it(client, monkey
     monkeypatch.setattr(services, "update_navidrome_password", lambda u, p: None)
     r = client.post("/admin/users/bob/password", data={"csrf": csrf, "new_password": "another-new-password"})
     assert "Done." in r.text
+
+
+# ---- signing suspended people out of the apps
+
+class FakeApps:
+    """Jellyfin, Kavita and Audiobookshelf as far as the portal talks to them."""
+
+    def __init__(self):
+        self.log = []
+        self.down = set()
+        self.kavita = {"id": 7, "username": "gus", "roles": ["Pleb", "Login", "Download"],
+                       "libraries": [{"id": 1}, {"id": 2}], "email": "g@x.io", "identityProvider": 1,
+                       "ageRestriction": {"ageRating": -1, "includeUnknowns": True}}
+        self.abs = {"id": "u1", "username": "gus", "type": "user", "isActive": True}
+        self.devices = ["tv", "phone"]
+
+    def handler(self, request):
+        import json as _json
+        host, path, m = request.url.host, request.url.path, request.method
+        body = _json.loads(request.content) if request.content else None
+        if host in self.down:
+            return httpx.Response(503)
+        self.log.append((host, m, path))
+        if host == "jf":
+            if path == "/Users/AuthenticateByName":
+                return httpx.Response(200, json={"AccessToken": "jt"})
+            if path == "/Users":
+                return httpx.Response(200, json=[{"Name": "Gus", "Id": "ju1"}, {"Name": "other", "Id": "ju2"}])
+            if path == "/Devices" and m == "GET":
+                assert request.url.params["userId"] == "ju1"
+                return httpx.Response(200, json={"Items": [{"Id": d} for d in self.devices]})
+            if path == "/Devices" and m == "DELETE":
+                self.deleted = request.url.params.get_list("id")
+                self.devices = []
+                return httpx.Response(204)
+            return httpx.Response(204)
+        if host == "kv":
+            if path == "/api/Account/login":
+                return httpx.Response(200, json={"token": "kt"})
+            if path == "/api/Users":
+                return httpx.Response(200, json=[self.kavita, {"id": 1, "username": "admin", "roles": ["Admin"]}])
+            if path == "/api/Account/update":
+                assert body["userId"] == 7 and body["libraries"] == [1, 2] and body["identityProvider"] == 1
+                self.kavita["roles"] = body["roles"]
+                return httpx.Response(200)
+        if host == "ab":
+            if path == "/login":
+                return httpx.Response(200, json={"user": {"accessToken": "at"}})
+            if path == "/api/users":
+                return httpx.Response(200, json={"users": [self.abs]})
+            if path == "/api/users/u1":
+                self.abs["isActive"] = body["isActive"]
+                return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+
+def _fake_apps(monkeypatch):
+    from app import appsessions
+    fa = FakeApps()
+    monkeypatch.setattr(appsessions, "_client",
+                        lambda base: httpx.Client(base_url=base, transport=httpx.MockTransport(fa.handler)))
+    for k, v in (("jellyfin_api_url", "http://jf"), ("kavita_api_url", "http://kv"),
+                 ("audiobookshelf_api_url", "http://ab"), ("apps_admin", "admin"), ("apps_pass", "pw")):
+        monkeypatch.setattr(config.S, k, v)
+    return fa
+
+
+def test_suspend_signs_the_person_out_of_the_apps_and_restore_lets_them_back(client, monkeypatch):
+    fa = _fake_apps(monkeypatch)
+    st = fake_dir(monkeypatch, {"gus": "guspassword12"})
+    st["groups"]["gus"] = ["media_members"]
+    csrf = _admin(client, st)
+    monkeypatch.setattr(routeros, "kick", lambda u, m="": 0)
+    page = client.post("/admin/users/gus/suspend", data={"csrf": csrf}).text
+    assert "Signed out of Jellyfin, Kavita, Audiobookshelf" in page and "NOT signed out" not in page
+    assert fa.deleted == ["tv", "phone"] and fa.devices == []
+    assert "Login" not in fa.kavita["roles"] and fa.kavita["roles"] == ["Pleb", "Download"]
+    assert fa.abs["isActive"] is False
+    assert "app-signout" in client.get("/admin/audit?who=gus").text
+    page = client.post("/admin/users/gus/unsuspend", data={"csrf": csrf}).text
+    assert "Access restored" in page
+    assert "Login" in fa.kavita["roles"] and fa.abs["isActive"] is True
+    with db.conn() as c:
+        assert c.execute("SELECT 1 FROM suspensions WHERE username='gus'").fetchone() is None
+
+
+def test_one_app_being_down_does_not_stop_the_suspension_and_can_be_retried(client, monkeypatch):
+    fa = _fake_apps(monkeypatch)
+    fa.down.add("kv")
+    st = fake_dir(monkeypatch, {"gus": "guspassword12"})
+    st["groups"]["gus"] = ["media_members"]
+    csrf = _admin(client, st)
+    monkeypatch.setattr(routeros, "kick", lambda u, m="": 0)
+    page = client.post("/admin/users/gus/suspend", data={"csrf": csrf}).text
+    assert "Signed out of Jellyfin, Audiobookshelf" in page and "NOT signed out of Kavita" in page
+    assert st["groups"]["gus"] == [] and "Login" in fa.kavita["roles"]
+    fa.down.clear()
+    page = client.post("/admin/users/gus/suspend", data={"csrf": csrf}).text  # again
+    assert "Signed out of Jellyfin, Kavita, Audiobookshelf" in page and "Login" not in fa.kavita["roles"]
+    # restore fails for one app: the person stays suspended and the button can be pressed again
+    fa.down.add("ab")
+    page = client.post("/admin/users/gus/unsuspend", data={"csrf": csrf}).text
+    assert "press Restore access again" in page and "Audiobookshelf" in page
+    with db.conn() as c:
+        assert c.execute("SELECT 1 FROM suspensions WHERE username='gus'").fetchone() is not None
+    client.test_ip = "10.20.1.50"
+    r = client.post("/login", data={"username": "gus", "password": "guspassword12", "mac": MAC})
+    assert r.status_code == 403 and "suspended" in r.text
+    client.test_ip = "10.20.1.2"
+    fa.down.clear()
+    assert "Access restored" in client.post("/admin/users/gus/unsuspend", data={"csrf": csrf}).text
+    assert fa.abs["isActive"] is True and "Login" in fa.kavita["roles"]
+
+
+def test_apps_without_an_address_or_admin_password_are_skipped(monkeypatch):
+    from app import appsessions
+    for k in ("jellyfin_api_url", "kavita_api_url", "audiobookshelf_api_url", "jellyfin_url", "kavita_url",
+              "audiobookshelf_url", "apps_admin", "apps_pass", "navidrome_admin", "navidrome_pass"):
+        monkeypatch.setattr(config.S, k, "")
+    assert appsessions.configured() == [] and appsessions.end_sessions("gus") == ([], [])
+    monkeypatch.setattr(config.S, "kavita_url", "https://books.example")
+    assert appsessions.configured() == []          # no password yet
+    monkeypatch.setattr(config.S, "navidrome_admin", "admin")
+    monkeypatch.setattr(config.S, "navidrome_pass", "x")
+    assert appsessions.configured() == ["Kavita"]  # falls back to the Navidrome admin account
+
+
+def test_app_admins_and_missing_accounts_are_left_alone(monkeypatch):
+    from app import appsessions
+    fa = _fake_apps(monkeypatch)
+    assert appsessions.end_sessions("nobody") == (["Jellyfin", "Kavita", "Audiobookshelf"], [])
+    assert fa.kavita["roles"] == ["Pleb", "Login", "Download"] and fa.abs["isActive"] is True
+    done, problems = appsessions.end_sessions("admin")
+    assert any("Kavita" in p and "admin" in p for p in problems)
