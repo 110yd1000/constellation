@@ -297,7 +297,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
 | `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
 | `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
-| `tests/` | 186 tests, no network needed |
+| `tests/` | 190 tests, no network needed |
 
 ## Addresses
 
@@ -362,6 +362,27 @@ is added to them by hand. A password reset that reaches LLDAP but not Navidrome 
 recorded in the audit log. Sign-up requests left pending for 30 days are rejected like an admin would
 reject them, which also removes the half-made LLDAP and Navidrome accounts; if that cleanup fails the
 request stays pending and is tried again at the next daily run.
+
+### Suspending also ends open app sessions
+
+LLDAP groups only stop *new* sign-ins; the apps keep their own sessions. So **Suspend** also asks
+each app, through its admin API, to end them, and **Restore access** undoes what needs undoing:
+
+| App | Suspend | Restore |
+| --- | --- | --- |
+| Jellyfin | logs out every device of that user | nothing (the LDAP filter lets them in again) |
+| Kavita | removes the `Login` role, which Kavita checks on every request and which resets the session key | gives the `Login` role back |
+| Audiobookshelf | sets the account inactive (checked on every request) | sets it active |
+| Navidrome | locks the password (as before) | puts the saved password back |
+| Immich | **cannot be done**: it has no admin call to end another person's sessions, and removing the account would delete their photos. An open Immich session lasts until it expires or they sign out; new sign-ins are already refused. | |
+
+The page says which apps were signed out. If one could not be reached, the person is still suspended;
+press Suspend again once it is back. If one cannot be re-enabled on Restore, they stay suspended
+(sign-in refused) and Restore access can be pressed again. The portal uses the admin account that
+`apps-setup.sh` made (`APPS_ADMIN`, `APPS_ADMIN_PASS`, or blank to use `NAVIDROME_ADMIN` and
+`NAVIDROME_PASS`), at `JELLYFIN_URL`, `KAVITA_URL` and `AUDIOBOOKSHELF_URL` (or the `*_API_URL`
+container addresses); an app with no address or no password is skipped. Kavita's `Login` role is
+always given back on Restore, so an account an admin had deliberately kept without it gets it back.
 
 ## Run the tests
 

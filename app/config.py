@@ -66,6 +66,11 @@ class Settings:
     navidrome_api_url: str = ""
     navidrome_admin: str = ""
     navidrome_pass: str = ""
+    apps_admin: str = ""          # the apps' admin account (apps-setup.sh), to sign suspended people out;
+    apps_pass: str = ""           # blank = use NAVIDROME_ADMIN / NAVIDROME_PASS
+    jellyfin_api_url: str = ""    # blank = the app's own address above
+    kavita_api_url: str = ""
+    audiobookshelf_api_url: str = ""
     # tier limits (seconds)
     token_ttl: int = 60
     guest_seconds: int = 7200
@@ -151,6 +156,11 @@ def load() -> Settings:
         navidrome_api_url=(_env("NAVIDROME_API_URL") or _env("NAVIDROME_URL")).rstrip("/"),
         navidrome_admin=_env("NAVIDROME_ADMIN"),
         navidrome_pass=_env("NAVIDROME_PASS"),
+        apps_admin=_env("APPS_ADMIN"),
+        apps_pass=_env("APPS_ADMIN_PASS"),
+        jellyfin_api_url=_env("JELLYFIN_API_URL").rstrip("/"),
+        kavita_api_url=_env("KAVITA_API_URL").rstrip("/"),
+        audiobookshelf_api_url=_env("AUDIOBOOKSHELF_API_URL").rstrip("/"),
         token_ttl=_int("TOKEN_TTL", d.token_ttl),
         guest_seconds=_int("GUEST_SECONDS", d.guest_seconds),
         guest_idle=_int("GUEST_IDLE", d.guest_idle),

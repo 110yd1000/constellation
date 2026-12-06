@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import config, db, directory, routeros, services
+from . import appsessions, config, db, directory, routeros, services
 from . import security as sec
 
 log = logging.getLogger("portal")
@@ -552,7 +552,7 @@ ADMIN_KEYS = ("admin", "csrf", "admin_flash")
 def flash(request: Request, side: str, text: str) -> None:
     """One-time message for the next page. Kept in the signed session cookie rather than the URL,
     so a link cannot put its own words on a portal page."""
-    request.session[f"{side}_flash"] = str(text)[:300]
+    request.session[f"{side}_flash"] = str(text)[:500]
 
 
 def take_flash(request: Request, side: str) -> str:
@@ -931,11 +931,21 @@ def admin_suspend(request: Request, name: str, csrf: str = Form(""), reason: str
         for g in have:
             if g in current:
                 directory.remove_from_group(n, g)
+        done, problems = appsessions.end_sessions(n)  # open app sessions end now, not when they expire
+        if done or problems:
+            with db.conn() as c:
+                db.audit(c, admin, "app-signout", n, ("ok: " + ", ".join(done) if done else "")
+                         + ("; failed: " + "; ".join(problems) if problems else ""))
+        apps = (f" Signed out of {', '.join(done)}." if done else "") + (
+            f" NOT signed out of {'; '.join(problems)}: press Suspend again once it is reachable."
+            if problems else "")
+        if config.S.immich_url:
+            apps += " Immich cannot be signed out from here."
         try:
             k = routeros.kick(n)
-            return f"Suspended. Disconnected {k} Wi-Fi session(s). Jellyfin and other apps drop access at their next login check."
+            return f"Suspended. Disconnected {k} Wi-Fi session(s)." + apps
         except routeros.RouterError as e:
-            return f"Suspended, but live Wi-Fi sessions were not cut: {e}"
+            return f"Suspended, but live Wi-Fi sessions were not cut: {e}." + apps
     return _user_action(request, name, csrf, run)
 
 
@@ -952,6 +962,10 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
                 directory.add_to_group(n, g)
         # Restore the user's saved credential only after LLDAP groups are restored.
         note = services.restore_navidrome(n)
+        _, problems = appsessions.allow_again(n)
+        if problems:  # stay suspended (and so refused at sign-in) so that Restore can be pressed again
+            return (f"Groups restored, but {'; '.join(problems)} could not be re-enabled. "
+                    "They stay suspended: press Restore access again once it is reachable." + note)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
