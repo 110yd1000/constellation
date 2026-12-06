@@ -162,6 +162,19 @@ def _reject_locked(sid: str, admin: str, reason: str):
     return None
 
 
+def expire_signups(now: int) -> None:
+    """Requests pending for 30 days are rejected like an admin would: this also removes the LLDAP
+    (and Navidrome) account that a stalled approval left behind. If that cannot be done now, the
+    request stays pending and is tried again at the next run."""
+    with db.conn() as c:
+        old = [r["id"] for r in c.execute("SELECT id FROM signups WHERE status='pending' AND created_at < ?",
+                                          (now - 30 * 86400,))]
+    for sid in old:
+        problem = reject(sid, "system", "expired")
+        if problem and problem != "That request is not pending.":
+            log.warning("expired sign-up %s kept for the next run: %s", sid, problem)
+
+
 def purge() -> None:
     """Hourly housekeeping: expired tokens, old records, stale sessions, memory counters."""
     t = db.now()
@@ -169,13 +182,11 @@ def purge() -> None:
         c.execute("DELETE FROM login_tokens WHERE created_at < ?", (t - 86400,))
         c.execute("DELETE FROM member_tickets WHERE expires_at < ?", (t,))
         c.execute("DELETE FROM guest_vouchers WHERE created_at < ?", (t - 2 * 86400,))
-        c.execute("UPDATE signups SET status='rejected', password_enc=NULL, reason='expired', "
-                  "decided_by='system', decided_at=? WHERE status='pending' AND created_at < ?",
-                  (t, t - 30 * 86400))
         c.execute("DELETE FROM signups WHERE status='rejected' AND COALESCE(decided_at, created_at) < ?",
                   (t - 7 * 86400,))
         c.execute("UPDATE sessions SET stop_at=updated_at WHERE stop_at IS NULL AND updated_at < ?",
                   (t - 3600,))
         c.execute("DELETE FROM sessions WHERE stop_at IS NOT NULL AND stop_at < ?", (t - 90 * 86400,))
         c.execute("DELETE FROM audit_log WHERE ts < ?", (t - 180 * 86400,))
+    expire_signups(t)
     sec.LIMITER.purge()

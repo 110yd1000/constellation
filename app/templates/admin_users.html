@@ -12,6 +12,9 @@
     <td>{{ u.email }}{% if contacts.get(u.id) %}<br>{{ contacts[u.id].phone }}{% endif %}</td>
     <td>{{ u.groups | join(", ") }}</td>
     <td>
+      {% if u.id in service %}
+      <span class="mut">Service account: managed in LLDAP.</span>
+      {% else %}
       {% if held.get(u.id) %}
       <form class="inline" method="post" action="/admin/users/{{ u.id }}/unsuspend">
         <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -26,11 +29,13 @@
       </form>
       {% endif %}
       {% set has_net = 'media_internet' in u.groups %}
+      {% if not held.get(u.id) %}
       <form class="inline" method="post" action="/admin/users/{{ u.id }}/internet">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="on" value="{{ '0' if has_net else '1' }}">
         <button class="sm alt" type="submit">{{ 'Remove internet' if has_net else 'Allow internet' }}</button>
       </form>
+      {% endif %}
       <form class="inline" method="post" action="/admin/users/{{ u.id }}/password">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="password" name="new_password" placeholder="New password" autocomplete="new-password">
@@ -41,6 +46,7 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <button class="sm bad" type="submit">Delete</button>
       </form>
+      {% endif %}
     </td>
   </tr>
   {% endfor %}
