@@ -45,10 +45,11 @@ for h in $HOSTS; do
     [[ "$h" =~ ^[a-z0-9-]+$ ]] || fail APP_HOSTS "must list plain names such as auth watch music (got '$h')."
     HOST_LIST="${HOST_LIST:+$HOST_LIST;}\"$h\""
 done
-for need in auth watch music books audiobooks; do
+for need in auth watch music photos books audiobooks; do
     [[ " $HOSTS " == *" $need "* ]] || fail APP_HOSTS "must include $need (auth is the sign-in page; the app sites use fixed names)."
 done
 APPS_ADDRESS="$(val APPS_ADDRESS)";   ip_ok "$APPS_ADDRESS" || fail APPS_ADDRESS "must be the IPv4 address of LXC 104 (got '$APPS_ADDRESS')."
+IMMICH_ADDRESS="$(val IMMICH_ADDRESS)"; ip_ok "$IMMICH_ADDRESS" || fail IMMICH_ADDRESS "must be the IPv4 address of LXC 105 (got '$IMMICH_ADDRESS')."
 
 mkdir -p "$OUT"
 fill() {
@@ -57,7 +58,7 @@ fill() {
         -e "s|@PORTAL_URL@|$PORTAL_URL|g; s|@SESSION_EXPIRATION@|$SESSION_EXPIRATION|g" \
         -e "s|@SESSION_INACTIVITY@|$SESSION_INACTIVITY|g; s|@REMEMBER_ME@|$REMEMBER_ME|g" \
         -e "s|@CERT_DIR@|$CERT_DIR|g; s|@HOST_LIST@|$HOST_LIST|g" \
-        -e "s|@APPS_ADDRESS@|$APPS_ADDRESS|g; s|@SECRETS_DIR@|$SECRETS_DIR|g" "$HERE/$1" > "$OUT/$1"
+        -e "s|@IMMICH_ADDRESS@|$IMMICH_ADDRESS|g; s|@APPS_ADDRESS@|$APPS_ADDRESS|g; s|@SECRETS_DIR@|$SECRETS_DIR|g" "$HERE/$1" > "$OUT/$1"
     if grep -q '@[A-Z_]*@' "$OUT/$1"; then echo "Unfilled value left in $OUT/$1" >&2; exit 1; fi
 }
 for f in authelia-configuration.yml authelia.override.conf Caddyfile-sso.snippet Caddyfile-apps.snippet mikrotik-sso.rsc; do fill "$f"; done

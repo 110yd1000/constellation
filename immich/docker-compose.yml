@@ -1,0 +1,67 @@
+# Immich on LXC 105. immich-setup.sh runs this with /etc/immich/immich.env and
+# /etc/immich/secrets/db.env as env files (docker compose --env-file ... -p immich). Do not edit
+# values here; set them in immich.env.
+#
+# Only the web/API port (2283) is open; Caddy on LXC 101 is the way in. The database, cache and
+# machine-learning service are reachable only from the other containers.
+name: immich
+
+services:
+  immich-server:
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:?set in immich.env}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+      DB_HOSTNAME: database
+      DB_USERNAME: immich
+      DB_DATABASE_NAME: immich
+      DB_PASSWORD: ${DB_PASSWORD:?made by immich-setup.sh}
+      REDIS_HOSTNAME: redis
+      # Caddy's forwarded client address is believed; nobody else's.
+      IMMICH_TRUSTED_PROXIES: ${PROXY_ADDRESS}
+    volumes:
+      - ${UPLOAD_LOCATION}:/data
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - "2283:2283"
+    depends_on:
+      - redis
+      - database
+    healthcheck:
+      disable: false
+
+  immich-machine-learning:
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION:?set in immich.env}
+    restart: unless-stopped
+    environment:
+      TZ: ${TZ}
+    volumes:
+      - model-cache:/cache
+    healthcheck:
+      disable: false
+
+  redis:
+    image: ${VALKEY_IMAGE:?set in immich.env}
+    restart: unless-stopped
+    healthcheck:
+      test: redis-cli ping || exit 1
+
+  database:
+    image: ${DATABASE_IMAGE:?set in immich.env}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: immich
+      POSTGRES_DB: immich
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?made by immich-setup.sh}
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    volumes:
+      - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
+    shm_size: 128mb
+    healthcheck:
+      test: pg_isready --dbname=immich --username=immich || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  model-cache:
