@@ -47,6 +47,8 @@ for name in JELLYFIN_IMAGE NAVIDROME_IMAGE KAVITA_IMAGE AUDIOBOOKSHELF_IMAGE; do
     [[ "$v" =~ ^[a-z0-9./_-]+:[A-Za-z0-9._-]+$ ]] && [[ "$v" != *:latest ]] \
         || fail "$name" "must be an image with a fixed version, such as deluan/navidrome:0.65.0 (got '$v')."
 done
+GUEST_USER="$(val GUEST_JELLYFIN_USER)"; GUEST_USER="${GUEST_USER:-guest}"; [[ "$GUEST_USER" =~ ^[a-z0-9]{3,20}$ ]] || fail GUEST_JELLYFIN_USER "must be 3-20 lowercase letters or digits (got '$GUEST_USER')."
+GUEST_PASSWORD="$(val GUEST_JELLYFIN_PASSWORD)"; [[ -z "$GUEST_PASSWORD" || "$GUEST_PASSWORD" =~ ^[A-Za-z0-9._-]{4,40}$ ]] || fail GUEST_JELLYFIN_PASSWORD "must be empty (no guest account) or 4-40 letters, digits, . _ - (got '$GUEST_PASSWORD')."
 PLUGIN="$(val JELLYFIN_LDAP_PLUGIN_VERSION)"; [[ "$PLUGIN" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || fail JELLYFIN_LDAP_PLUGIN_VERSION "must look like 24.0.0.0 (got '$PLUGIN')."
 
 # 2. Secrets: made once, kept in $SECRETS (root only).
@@ -87,7 +89,7 @@ install -d -m 755 "$ROOT$DATA_DIR" "$ROOT$MEDIA_DIR"
 for d in jellyfin/config jellyfin/cache navidrome kavita audiobookshelf/config audiobookshelf/metadata; do
     install -d -m 750 "$ROOT$DATA_DIR/$d"
 done
-for d in movies tv music books audiobooks; do install -d -m 755 "$ROOT$MEDIA_DIR/$d"; done
+for d in movies tv music books audiobooks guest; do install -d -m 755 "$ROOT$MEDIA_DIR/$d"; done
 install -m 644 "$HERE/docker-compose.yml" "$HERE/docker-compose.gpu.yml" "$ETC/"
 FILES=(-f /etc/media-apps/docker-compose.yml)
 GPU_LINE=""
@@ -145,6 +147,7 @@ ADMIN_PASSWORD="$(cat "$SECRETS/admin_password")" \
 JELLYFIN_LDAP_PASSWORD="$(cat "$SECRETS/jellyfin_ldap_password")" \
 KAVITA_OIDC_SECRET="$KAVITA_OIDC_SECRET" AUDIOBOOKSHELF_OIDC_SECRET="$AUDIOBOOKSHELF_OIDC_SECRET" \
 DOMAIN="$DOMAIN" PROXY_ADDRESS="$PROXY_ADDRESS" LDAP_HOST="$LDAP_HOST" LDAP_PORT="$LDAP_PORT" \
+GUEST_USER="$GUEST_USER" GUEST_PASSWORD="$GUEST_PASSWORD" \
 LDAP_BASE="$LDAP_BASE" JELLYFIN_LDAP_USER="$JELLYFIN_LDAP_USER" JELLYFIN_LDAP_PLUGIN_VERSION="$PLUGIN" \
 DATA_DIR="$DATA_DIR" RESTART_CMD="media-compose restart" \
     python3 "$HERE/configure_apps.py"
