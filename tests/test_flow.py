@@ -776,6 +776,39 @@ def test_guest_jellyfin_link_only_for_guests(client, monkeypatch):
     assert "Open Jellyfin" not in client.get("/welcome").text
 
 
+def test_guest_welcome_shows_the_guest_sign_in_only_when_set(client, monkeypatch):
+    monkeypatch.setattr(config.S, "guest_jellyfin_url", "https://watch.webmart.one")
+    monkeypatch.setattr(config.S, "guest_jellyfin_user", "guest")
+    with db.conn() as c:
+        c.execute("INSERT INTO sessions(acct_session_id,username,mac,ip,tier,start_at,updated_at) "
+                  "VALUES('g','guest-1','aabbcc000002',?,'guest',?,?)", (client.test_ip, db.now(), db.now()))
+    monkeypatch.setattr(config.S, "guest_jellyfin_password", "")
+    assert "password" not in client.get("/welcome").text.split("Open Jellyfin")[0].split("Watch something")[1]
+    monkeypatch.setattr(config.S, "guest_jellyfin_password", "lets-watch")
+    page = client.get("/welcome").text
+    assert "<b>guest</b>" in page and "<b>lets-watch</b>" in page
+
+
+def test_app_domain_fills_blank_links_and_hand_set_ones_win(monkeypatch):
+    import importlib
+    for k in ("JELLYFIN_URL", "NAVIDROME_URL", "AUDIOBOOKSHELF_URL", "KAVITA_URL", "IMMICH_URL",
+              "GUEST_JELLYFIN_URL", "NEXTCLOUD_URL", "NAVIDROME_API_URL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("APP_DOMAIN", "webmart.one")
+    monkeypatch.setenv("KAVITA_URL", "https://kavita.example.com/")
+    s = config.load()
+    assert (s.jellyfin_url, s.navidrome_url, s.audiobookshelf_url, s.immich_url) == (
+        "https://watch.webmart.one", "https://music.webmart.one", "https://audiobooks.webmart.one",
+        "https://photos.webmart.one")
+    assert s.kavita_url == "https://kavita.example.com" and s.guest_jellyfin_url == "https://watch.webmart.one"
+    assert s.nextcloud_url == "" and s.navidrome_api_url == ""  # no admin login configured: no account sync
+    monkeypatch.setenv("APP_DOMAIN", "webmart")
+    with pytest.raises(ValueError):
+        config.load()
+    monkeypatch.delenv("APP_DOMAIN")
+    assert config.load().jellyfin_url == ""
+
+
 def test_navidrome_calls_trust_the_media_ca(tmp_path, monkeypatch):
     import ssl
     from cryptography import x509

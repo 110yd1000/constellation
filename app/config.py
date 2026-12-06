@@ -45,6 +45,9 @@ class Settings:
     kavita_url: str = ""
     audiobookshelf_url: str = ""
     guest_jellyfin_url: str = ""   # shown to guests on the welcome page (their limited library)
+    guest_jellyfin_user: str = "guest"   # the guest account in Jellyfin (apps/apps.env), shown to guests
+    guest_jellyfin_password: str = ""    # empty = not shown; it is public by design
+    app_domain: str = ""       # e.g. webmart.one: blank app links below become https://<app>.<domain>
     landing_guest: str = ""    # empty = the portal's own /welcome page
     ca_file: str = "/etc/portal/ca.crt"
     # HTTPS certificate for PUBLIC_URL (copied there by the certbot hook); admin pages warn before it expires
@@ -84,6 +87,18 @@ def _public_url(raw: str) -> str:
     return raw
 
 
+def _app_domain(raw: str) -> str:
+    raw = raw.strip().lower()
+    if raw and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", raw):
+        raise ValueError("APP_DOMAIN must look like webmart.one")
+    return raw
+
+
+# Setting name -> site name under APP_DOMAIN (the same names as the Caddy snippet and the router).
+APP_SITES = {"jellyfin_url": "watch", "navidrome_url": "music", "audiobookshelf_url": "audiobooks",
+             "kavita_url": "books", "immich_url": "photos", "guest_jellyfin_url": "watch"}
+
+
 LAN_PORTAL_URL = "https://portal.media.lan"  # through Caddy in LXC 101 (needs the media CA)
 
 
@@ -118,6 +133,9 @@ def load() -> Settings:
         kavita_url=_env("KAVITA_URL").rstrip("/"),
         audiobookshelf_url=_env("AUDIOBOOKSHELF_URL").rstrip("/"),
         guest_jellyfin_url=_env("GUEST_JELLYFIN_URL").rstrip("/"),
+        guest_jellyfin_user=_env("GUEST_JELLYFIN_USER", d.guest_jellyfin_user),
+        guest_jellyfin_password=_env("GUEST_JELLYFIN_PASSWORD"),
+        app_domain=_app_domain(_env("APP_DOMAIN")),
         landing_guest=_env("LANDING_GUEST"),
         ca_file=_env("CA_FILE", d.ca_file),
         cert_file=_env("CERT_FILE", d.cert_file),
@@ -145,6 +163,10 @@ def load() -> Settings:
         s.handoff_method = "get" if s.public_url else "post"
     welcome = base_url(s) + "/welcome" if base_url(s) else ""
     s.landing_guest = s.landing_guest or welcome
+    if s.app_domain:  # one setting instead of six; a URL set by hand still wins
+        for name, site in APP_SITES.items():
+            if not getattr(s, name):
+                setattr(s, name, f"https://{site}.{s.app_domain}")
     s.member_portal_url = s.member_portal_url or s.public_url or LAN_PORTAL_URL
     return s
 

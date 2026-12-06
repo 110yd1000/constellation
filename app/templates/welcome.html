@@ -17,6 +17,7 @@
 <div class="card">
   <h2>Watch something</h2>
   <p class="mut">Guests can watch the guest library in Jellyfin.</p>
+  {% if guest_password %}<p>Sign in with the user name <b>{{ guest_user }}</b> and the password <b>{{ guest_password }}</b>.</p>{% endif %}
   <a class="btn" href="{{ guest_jellyfin_url }}">Open Jellyfin</a>
 </div>
 {% endif %}

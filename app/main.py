@@ -396,7 +396,7 @@ def welcome(request: Request):
                         "ORDER BY updated_at DESC LIMIT 1", (ip_of(request), db.now() - 3600)).fetchone()
     s = config.S
     return render(request, "welcome.html", who=row["username"] if row else "", tier=row["tier"] if row else "",
-                  dashboard_url=s.member_portal_url + "/member", guest_jellyfin_url=s.guest_jellyfin_url, ca_url=config.base_url(s) + "/ca",
+                  dashboard_url=s.member_portal_url + "/member", guest_jellyfin_url=s.guest_jellyfin_url, guest_user=s.guest_jellyfin_user, guest_password=s.guest_jellyfin_password, ca_url=config.base_url(s) + "/ca",
                   welcome_url=config.base_url(s) + "/welcome", guest_hours=f"{s.guest_seconds / 3600:g}")
 
 

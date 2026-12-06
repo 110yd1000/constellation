@@ -186,6 +186,17 @@ admin sign-in in Jellyfin first. Check on the real hardware: the Docker image ta
 (`jellyfin/jellyfin:12.4` especially) and that GPU transcoding shows in Jellyfin's dashboard.
 
 
+### Guest access in Jellyfin
+
+`apps-setup.sh` also makes a **Guest** library (the `guest` folder in `MEDIA_DIR`, which it creates) and a `guest`
+account in Jellyfin that can only watch that library: it cannot download, delete, convert, manage anything or
+see the other libraries, and is hidden from the sign-in page. Put what guests may watch in `/srv/media/guest`
+(copy or hard-link files; the apps see media read-only). The account's password is public on purpose: the portal
+shows it to guests on their welcome page. Set it in `apps.env` (`GUEST_JELLYFIN_USER`, `GUEST_JELLYFIN_PASSWORD`;
+an empty password means no guest account) and put the same two values in `portal.env` on LXC 103. Running the
+script again fixes the password and rights if someone changed them. Do not create an LLDAP user called `guest`:
+Jellyfin would then have two accounts with that name. Members and admins see the Guest library too.
+
 ### GPU transcoding
 
 `apps-setup.sh` adds `docker-compose.gpu.yml` when `/dev/dri/renderD128` exists in LXC 104, and
@@ -286,7 +297,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
 | `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
 | `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
-| `tests/` | 172 tests, no network needed |
+| `tests/` | 181 tests, no network needed |
 
 ## Addresses
 
@@ -353,7 +364,7 @@ once `ROUTER_URL` and `ROUTER_PASS` are set; until then the change applies at th
 
 After a successful member Wi-Fi login, the Hotspot handoff sends the browser to the HTTPS member portal using a short-lived, single-use ticket. The portal exchanges that ticket for its own Secure/HttpOnly session; it does not reuse the RADIUS password or Hotspot token. Current LLDAP groups are checked again on member-page requests. Guests land on the portal's own welcome page (`/welcome`).
 
-`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `NAVIDROME_URL`, `AUDIOBOOKSHELF_URL`, `KAVITA_URL`, `IMMICH_URL` and `NEXTCLOUD_URL` values publish those apps on the member page, in that order; blank values stay hidden. Navidrome accounts are created on approval through `NAVIDROME_API_URL` (or `NAVIDROME_URL` when that is empty; the portal trusts the media CA in `CA_FILE` for that call). `GUEST_JELLYFIN_URL` adds an "Open Jellyfin" button to the guests' welcome page; the guest library and how guests sign in to it are set up in Jellyfin. Add the generated Caddy snippet to Caddy and reload it. How members sign in to each app (single sign-on through Authelia, or LDAP for Jellyfin) is described under "Single sign-on for the media apps" and "Media apps on LXC 104".
+`MEMBER_PORTAL_URL` can stay empty: the dashboard then uses `PUBLIC_URL` once HTTPS is set up (a publicly trusted certificate, so no warning on a phone without the media CA), and `https://portal.media.lan` through Caddy in LXC 101 before that. Optional `JELLYFIN_URL`, `NAVIDROME_URL`, `AUDIOBOOKSHELF_URL`, `KAVITA_URL`, `IMMICH_URL` and `NEXTCLOUD_URL` values publish those apps on the member page, in that order; blank values stay hidden. Navidrome accounts are created on approval through `NAVIDROME_API_URL` (or `NAVIDROME_URL` when that is empty; the portal trusts the media CA in `CA_FILE` for that call). `APP_DOMAIN=webmart.one` fills every blank app link (watch., music., audiobooks., books., photos.) in one go; a URL set by hand wins. `GUEST_JELLYFIN_URL` adds an "Open Jellyfin" button to the guests' welcome page, with the guest user name and password when `GUEST_JELLYFIN_PASSWORD` is set (see "Guest access in Jellyfin"). Add the generated Caddy snippet to Caddy and reload it. How members sign in to each app (single sign-on through Authelia, or LDAP for Jellyfin) is described under "Single sign-on for the media apps" and "Media apps on LXC 104".
 
 Members who are already online (so the router no longer shows them the Wi-Fi login page) sign in at `/member/login` with their LLDAP username and password; the same lockout as the Wi-Fi login applies. Signing out of the member page does not affect the Wi-Fi connection, and the member and admin pages keep separate sign-ins in the same browser.
 

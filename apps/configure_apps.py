@@ -269,6 +269,69 @@ def jellyfin_ldap_config(current: dict) -> dict:
     return cfg
 
 
+GUEST_LIBRARY = "Guest"
+# What the guest account may not do. Only settings this Jellyfin version has are touched.
+GUEST_POLICY = {
+    "IsAdministrator": False, "IsDisabled": False, "IsHidden": True,
+    "EnableAllFolders": False,
+    "EnableContentDeletion": False, "EnableContentDownloading": False,
+    "EnableRemoteControlOfOtherUsers": False, "EnableSharedDeviceControl": False,
+    "EnableMediaConversion": False, "EnableLiveTvAccess": False, "EnableLiveTvManagement": False,
+    "EnablePublicSharing": False, "EnableCollectionManagement": False,
+    "EnableSubtitleManagement": False, "EnableLyricManagement": False,
+}
+
+
+def jellyfin_guest(base: str, h: dict) -> None:
+    """The guest account: watches only the Guest library (/media/guest), changes nothing.
+    Its password is public: the portal shows it to guests on their welcome page."""
+    name, password = os.environ.get("GUEST_USER", "guest"), os.environ.get("GUEST_PASSWORD", "")
+    if not password:
+        say("Jellyfin", "no guest account (GUEST_JELLYFIN_PASSWORD is empty)")
+        return
+    status, folders = call("GET", base + "/Library/VirtualFolders", headers=h)
+    if status != 200:
+        raise Fail(f"Jellyfin: cannot list libraries ({status})")
+    lib = next((f for f in folders if f.get("Name") == GUEST_LIBRARY), None)
+    if lib is None:
+        q = urllib.parse.urlencode({"name": GUEST_LIBRARY, "refreshLibrary": "true"})
+        status, out = call("POST", f"{base}/Library/VirtualFolders?{q}",
+                           {"LibraryOptions": {"PathInfos": [{"Path": "/media/guest"}]}}, headers=h)
+        if status not in (200, 204):
+            raise Fail(f"Jellyfin: creating the Guest library failed ({status}: {out})")
+        status, folders = call("GET", base + "/Library/VirtualFolders", headers=h)
+        lib = next((f for f in folders if f.get("Name") == GUEST_LIBRARY), None)
+        if lib is None:
+            raise Fail("Jellyfin: the Guest library did not appear")
+        say("Jellyfin", "Guest library created (put films for guests in /srv/media/guest)")
+    status, users = call("GET", base + "/Users", headers=h)
+    account = next((u for u in users if u.get("Name", "").lower() == name.lower()), None) if status == 200 else None
+    if account is None:
+        status, account = call("POST", base + "/Users/New", {"Name": name, "Password": password}, headers=h)
+        if status != 200 or not isinstance(account, dict):
+            raise Fail(f"Jellyfin: creating the guest account '{name}' failed ({status}: {account})")
+        say("Jellyfin", f"guest account '{name}' created")
+    else:
+        status, _ = call("POST", base + "/Users/AuthenticateByName",
+                         {"Username": name, "Pw": password}, headers=jellyfin_auth())
+        if status != 200:
+            status, out = call("POST", f"{base}/Users/{account['Id']}/Password", {"NewPw": password}, headers=h)
+            if status not in (200, 204):
+                raise Fail(f"Jellyfin: setting the guest password failed ({status}: {out})")
+            say("Jellyfin", f"guest account '{name}': password set to GUEST_JELLYFIN_PASSWORD")
+    status, full = call("GET", f"{base}/Users/{account['Id']}", headers=h)
+    policy = (full or {}).get("Policy") if status == 200 else None
+    if not isinstance(policy, dict):
+        raise Fail(f"Jellyfin: cannot read the guest account's rights ({status})")
+    wanted = {k: v for k, v in GUEST_POLICY.items() if k in policy}
+    wanted["EnabledFolders"] = [lib["ItemId"]]
+    if any(policy.get(k) != v for k, v in wanted.items()):
+        status, out = call("POST", f"{base}/Users/{account['Id']}/Policy", {**policy, **wanted}, headers=h)
+        if status not in (200, 204):
+            raise Fail(f"Jellyfin: limiting the guest account failed ({status}: {out})")
+        say("Jellyfin", "guest account limited to the Guest library")
+
+
 def jellyfin(user: str, password: str) -> None:
     base = os.environ.get("JELLYFIN_URL", "http://127.0.0.1:8096")
     wait_for("jellyfin", base + "/System/Info/Public")
@@ -303,6 +366,8 @@ def jellyfin(user: str, password: str) -> None:
         net["KnownProxies"] = proxies
         call("POST", base + "/System/Configuration/network", net, headers=h)
         say("Jellyfin", "Caddy set as known proxy (applies after the next restart)")
+
+    jellyfin_guest(base, h)
 
     # LDAP plugin: install from the official repository (needs internet the first time).
     def plugin():

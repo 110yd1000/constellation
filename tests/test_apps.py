@@ -137,6 +137,13 @@ class FakeJellyfin(BaseHTTPRequestHandler):
             return self.reply(200, s["plugins"])
         if p.startswith("/Plugins/") and p.endswith("/Configuration"):
             return self.reply(200, s["ldap"])
+        if p == "/Library/VirtualFolders":
+            return self.reply(200, s["libraries"])
+        if p == "/Users":
+            return self.reply(200, [{"Id": u["Id"], "Name": n} for n, u in s["accounts"].items()])
+        if p.startswith("/Users/"):
+            who = next((u for u in s["accounts"].values() if p == "/Users/" + u["Id"]), None)
+            return self.reply(200, {"Id": who["Id"], "Policy": who["Policy"]}) if who else self.reply(404)
         self.reply(404)
 
     def do_POST(self):
@@ -160,6 +167,26 @@ class FakeJellyfin(BaseHTTPRequestHandler):
         if p == "/System/Configuration/network":
             s["network"] = body
             return self.reply(204)
+        if p.startswith("/Library/VirtualFolders?"):
+            assert "name=Guest" in p and body["LibraryOptions"]["PathInfos"] == [{"Path": "/media/guest"}]
+            s["libraries"].append({"Name": "Guest", "ItemId": "lib-guest", "Locations": ["/media/guest"]})
+            return self.reply(204)
+        if p == "/Users/New":
+            u = {"Id": "u-" + body["Name"], "Password": body["Password"],
+                 "Policy": {"IsAdministrator": False, "IsDisabled": False, "IsHidden": False,
+                            "EnableAllFolders": True, "EnabledFolders": [], "EnableContentDeletion": True,
+                            "EnableContentDownloading": True, "EnableMediaConversion": True}}
+            s["accounts"][body["Name"]] = u
+            s["users"][body["Name"]] = body["Password"]
+            return self.reply(200, {"Id": u["Id"], "Name": body["Name"]})
+        if p.endswith("/Policy"):
+            who = next(u for u in s["accounts"].values() if p == f"/Users/{u['Id']}/Policy")
+            who["Policy"] = body
+            return self.reply(204)
+        if p.endswith("/Password"):
+            who = next(n for n, u in s["accounts"].items() if p == f"/Users/{u['Id']}/Password")
+            s["users"][who] = body["NewPw"]
+            return self.reply(204)
         if p.startswith("/Packages/Installed/LDAP%20Authentication?"):
             assert "version=24.0.0.0" in p and "assemblyGuid=958aad66" in p
             (Path(s["data"]) / "jellyfin/config/plugins/LDAP Authentication_24.0.0.0").mkdir(parents=True)
@@ -174,6 +201,7 @@ class FakeJellyfin(BaseHTTPRequestHandler):
 def jellyfin(tmp_path):
     FakeJellyfin.state = {"wizard_done": False, "users": {}, "network": {"KnownProxies": []},
                           "plugins": [], "ldap": {"LdapServer": "", "SomeOtherSetting": 7},
+                          "libraries": [{"Name": "Movies", "ItemId": "lib-movies"}], "accounts": {},
                           "calls": [], "data": str(tmp_path)}
     srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeJellyfin)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -185,7 +213,8 @@ def jellyfin(tmp_path):
            "JELLYFIN_LDAP_PASSWORD": "ldap-pw", "JELLYFIN_LDAP_USER": "jellyfin", "LDAP_HOST": "10.20.0.21",
            "LDAP_PORT": "3890", "LDAP_BASE": "dc=media,dc=lan", "PROXY_ADDRESS": "10.20.0.11",
            "JELLYFIN_LDAP_PLUGIN_VERSION": "24.0.0.0", "DATA_DIR": str(tmp_path),
-           "RESTART_CMD": f"{sys.executable} {restart} {log}"}
+           "RESTART_CMD": f"{sys.executable} {restart} {log}",
+           "GUEST_USER": "guest", "GUEST_PASSWORD": "welcome"}
     for k in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY"):
         env.pop(k, None)
     yield FakeJellyfin.state, env, log
@@ -210,7 +239,7 @@ def test_jellyfin_wizard_plugin_and_ldap_settings(jellyfin, monkeypatch):
 
     r = run_configure(env)
     assert r.returncode == 0, r.stderr + r.stdout
-    assert state["users"] == {"admin": "Adm1n"} and state["wizard_done"]
+    assert state["users"] == {"admin": "Adm1n", "guest": "welcome"} and state["wizard_done"]
     assert state["network"]["KnownProxies"] == ["10.20.0.11"]
     assert log.read_text() == "jellyfin\n"
     ldap = state["ldap"]
@@ -229,7 +258,7 @@ def test_jellyfin_wizard_plugin_and_ldap_settings(jellyfin, monkeypatch):
     r = run_configure(env)
     assert r.returncode == 0, r.stderr
     posts = [p for m, p in state["calls"] if m == "POST"]
-    assert posts == ["/Users/AuthenticateByName"]
+    assert posts == ["/Users/AuthenticateByName"] * 2  # admin and guest sign-in checks; nothing written
     assert log.read_text() == "jellyfin\n"
 
 
@@ -241,3 +270,55 @@ def test_jellyfin_admin_password_mismatch_is_explained(jellyfin):
     assert r.returncode != 0
     assert "jellyfin: PROBLEM" in r.stderr and "admin_password" in r.stderr
     assert not any(p.startswith("/Startup") for _, p in state["calls"])
+
+
+def test_jellyfin_guest_sees_only_the_guest_library_and_changes_nothing(jellyfin, monkeypatch):
+    state, env, log = jellyfin
+    state["wizard_done"] = True
+    state["users"] = {"admin": "Adm1n"}
+    state["plugins"] = [{"Id": "958aad66-3784-4d2a-b89a-a7b6fab6e25c"}]
+    r = run_configure(env)
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert [lib["Name"] for lib in state["libraries"]] == ["Movies", "Guest"]
+    p = state["accounts"]["guest"]["Policy"]
+    assert p["EnabledFolders"] == ["lib-guest"] and p["EnableAllFolders"] is False
+    assert p["IsAdministrator"] is False and p["IsHidden"] is True
+    assert p["EnableContentDeletion"] is False and p["EnableContentDownloading"] is False
+    assert p["EnableMediaConversion"] is False
+    assert "EnableLyricManagement" not in p  # settings this Jellyfin does not have are not invented
+    assert state["users"]["guest"] == "welcome"
+
+    # Run again: nothing is written for the guest. A changed password is put right.
+    state["calls"].clear()
+    assert run_configure(env).returncode == 0
+    assert not [c for c in state["calls"] if c[0] == "POST" and (c[1].endswith("/Policy") or "VirtualFolders" in c[1]
+                                                                 or c[1] in ("/Users/New",) or c[1].endswith("/Password"))]
+    env2 = {**env, "GUEST_PASSWORD": "new-pass-1"}
+    assert run_configure(env2).returncode == 0 and state["users"]["guest"] == "new-pass-1"
+    state["accounts"]["guest"]["Policy"]["EnableAllFolders"] = True  # drift is put right
+    assert run_configure(env2).returncode == 0
+    assert state["accounts"]["guest"]["Policy"]["EnableAllFolders"] is False
+
+
+def test_jellyfin_without_a_guest_password_makes_no_guest_account(jellyfin):
+    state, env, _ = jellyfin
+    state["wizard_done"] = True
+    state["users"] = {"admin": "Adm1n"}
+    state["plugins"] = [{"Id": "958aad66-3784-4d2a-b89a-a7b6fab6e25c"}]
+    r = run_configure({**env, "GUEST_PASSWORD": ""})
+    assert r.returncode == 0 and state["accounts"] == {} and len(state["libraries"]) == 1
+
+
+@pytest.mark.parametrize("key,bad", [("GUEST_JELLYFIN_USER", "Guest User"), ("GUEST_JELLYFIN_USER", "ab"),
+                                     ("GUEST_JELLYFIN_PASSWORD", "no spaces"), ("GUEST_JELLYFIN_PASSWORD", "abc")])
+def test_bad_guest_settings_are_refused(tmp_path, key, bad):
+    r = run_setup(setup_root(tmp_path, **{key: bad}))
+    assert r.returncode != 0 and key in r.stderr
+
+
+def test_old_settings_file_without_guest_lines_still_works(tmp_path):
+    root = setup_root(tmp_path)
+    env_file = root / "etc/media-apps/apps.env"
+    env_file.write_text("".join(l + "\n" for l in env_file.read_text().splitlines() if "GUEST_JELLYFIN" not in l))
+    assert run_setup(root).returncode == 0
+    assert (root / "srv/media/guest").is_dir()
