@@ -55,7 +55,7 @@ secret jwt_secret
 secret ldap_password "${SSO_LDAP_PASSWORD:-}"
 secret oidc_hmac_secret
 
-# OpenID Connect (Kavita, Audiobookshelf): a signing key, and one secret per app. Authelia keeps
+# OpenID Connect (Kavita, Audiobookshelf, Immich): a signing key, and one secret per app. Authelia keeps
 # only each secret's hash; the plain secrets go to LXC 104 in oidc-clients.env (root only).
 AU="$ROOT/usr/bin/authelia"
 if [ ! -s "$SECRETS/oidc_jwks.pem" ]; then
@@ -65,7 +65,7 @@ fi
 chown root:"$GROUP" "$SECRETS/oidc_jwks.pem"; chmod 440 "$SECRETS/oidc_jwks.pem"
 CLIENTS_ENV="$SECRETS/oidc-clients.env"
 touch "$CLIENTS_ENV"; chown root:root "$CLIENTS_ENV"; chmod 400 "$CLIENTS_ENV"
-for client in kavita audiobookshelf; do
+for client in kavita audiobookshelf immich; do
     var="$(echo "$client" | tr '[:lower:]' '[:upper:]')_OIDC_SECRET"
     if [ ! -s "$SECRETS/oidc_$client.hash" ] || ! grep -q "^$var=" "$CLIENTS_ENV"; then
         out="$("$AU" crypto hash generate pbkdf2 --variant sha512 --random --random.length 64 --random.charset alphanumeric)"

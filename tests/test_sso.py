@@ -77,10 +77,10 @@ def test_caddy_strips_browser_headers_before_asking_authelia(tmp_path):
 
 
 def test_router_names_every_app_host(tmp_path):
-    _, out = render(tmp_path, APP_HOSTS='"auth watch music books audiobooks"', PROXY_ADDRESS="10.9.8.7",
+    _, out = render(tmp_path, APP_HOSTS='"auth watch music photos books audiobooks"', PROXY_ADDRESS="10.9.8.7",
                     AUTH_ADDRESS="10.9.8.6")
     rsc = (out / "mikrotik-sso.rsc").read_text()
-    assert ':foreach h in={"auth";"watch";"music";"books";"audiobooks"} do={' in rsc
+    assert ':foreach h in={"auth";"watch";"music";"photos";"books";"audiobooks"} do={' in rsc
     assert ':local proxy "10.9.8.7"' in rsc and '($h . ".webmart.one")' in rsc
     override = (out / "authelia.override.conf").read_text()
     assert "IPAddressAllow=localhost 10.9.8.6 10.9.8.7" in override
@@ -94,6 +94,7 @@ def test_router_names_every_app_host(tmp_path):
     ("SESSION_EXPIRATION", "12 hours"), ("REMEMBER_ME", "forever"),
     ("APP_HOSTS", '"watch music"'), ("APP_HOSTS", '"auth wa|tch"'),
     ("APP_HOSTS", '"auth watch music books"'), ("APPS_ADDRESS", "10.20.0"),
+    ("APP_HOSTS", '"auth watch music books audiobooks"'), ("IMMICH_ADDRESS", "10.20.0"),
 ])
 def test_bad_values_are_refused(tmp_path, key, bad):
     r, out = render(tmp_path, **{key: bad})
@@ -140,12 +141,12 @@ def test_setup_installs_validates_and_keeps_secrets(tmp_path):
     secrets = root / "etc/authelia/secrets"
     names = sorted(p.name for p in secrets.iterdir())
     assert names == ["jwt_secret", "ldap_password", "oidc-clients.env", "oidc_audiobookshelf.hash",
-                     "oidc_hmac_secret", "oidc_jwks.pem", "oidc_kavita.hash", "session_secret",
+                     "oidc_hmac_secret", "oidc_immich.hash", "oidc_jwks.pem", "oidc_kavita.hash", "session_secret",
                      "storage_encryption_key"]
     for p in secrets.iterdir():  # Authelia reads these; the plain app secrets are root's only
         assert oct(p.stat().st_mode)[-3:] == ("400" if p.name == "oidc-clients.env" else "440"), p.name
     clients = (secrets / "oidc-clients.env").read_text()
-    assert re.fullmatch(r"(?:(?:KAVITA|AUDIOBOOKSHELF)_OIDC_SECRET=[A-Za-z0-9]{64}\n){2}", clients)
+    assert re.fullmatch(r"(?:(?:KAVITA|AUDIOBOOKSHELF|IMMICH)_OIDC_SECRET=[A-Za-z0-9]{64}\n){3}", clients)
     assert (secrets / "oidc_kavita.hash").read_text().startswith("$pbkdf2-sha512$")
     conf = (root / "etc/authelia/configuration.yml").read_text()
     assert '{{ secret "/etc/authelia/secrets/oidc_kavita.hash" | msquote }}' in conf  # real path
@@ -212,29 +213,35 @@ def test_openid_clients_members_only_with_exact_return_addresses(tmp_path):
     assert "default_policy: 'deny'" in policy and "policy: 'one_factor'" in policy
     assert "'group:media_members'" in policy and "'group:media_admin'" in policy
     kavita = oidc[oidc.index("client_id: 'kavita'"):oidc.index("client_id: 'audiobookshelf'")]
-    abs_ = oidc[oidc.index("client_id: 'audiobookshelf'"):]
-    for client in (kavita, abs_):
+    abs_ = oidc[oidc.index("client_id: 'audiobookshelf'"):oidc.index("client_id: 'immich'")]
+    immich = oidc[oidc.index("client_id: 'immich'"):]
+    for client in (kavita, abs_, immich):
         assert "authorization_policy: 'media'" in client and "require_pkce: true" in client
     assert re.findall(r"- '(https://[^']+)'", kavita) == ["https://books.example.org/signin-oidc"]
     assert re.findall(r"- '(https://[^']+)'", abs_) == [
         "https://audiobooks.example.org/auth/openid/callback",
         "https://audiobooks.example.org/auth/openid/mobile-redirect"]
+    assert re.findall(r"- '((?:https|app\.immich)[^']+)'", immich) == [
+        "https://photos.example.org/auth/login", "https://photos.example.org/user-settings",
+        "app.immich:///oauth-callback"]
+    assert "consent_mode: 'implicit'" in immich and "token_endpoint_auth_method: 'client_secret_post'" in immich
     # Kavita always asks for offline_access ("roles" is never sent: it is not offered).
     assert "'offline_access'" in kavita and "'roles'" not in oidc
     assert "consent_mode: 'implicit'" in abs_ and "lifespan: 'kavita'" in kavita
 
 
 def test_app_sites_only_music_web_player_behind_sign_in(tmp_path):
-    _, out = render(tmp_path, APPS_ADDRESS="10.1.2.3")
+    _, out = render(tmp_path, APPS_ADDRESS="10.1.2.3", IMMICH_ADDRESS="10.1.2.4")
     snip = (out / "Caddyfile-apps.snippet").read_text()
     body = re.sub(r"#.*", "", snip)
     sites = dict(re.findall(r"https://(\w+)\.webmart\.one \{(.*?)\n\}", body, flags=re.S))
-    assert set(sites) == {"watch", "music", "books", "audiobooks"}
+    assert set(sites) == {"watch", "music", "photos", "books", "audiobooks"}
     ports = {"watch": 8096, "music": 4533, "books": 5000, "audiobooks": 13378}
     for name, block in sites.items():
-        assert "import sso_tls" in block and f"reverse_proxy 10.1.2.3:{ports[name]}" in block
+        host = "10.1.2.4:2283" if name == "photos" else f"10.1.2.3:{ports[name]}"
+        assert "import sso_tls" in block and f"reverse_proxy {host}" in block
         assert "import sso_strip" in block  # client-sent identity headers never reach an app
-    for name in ("watch", "books", "audiobooks"):  # own sign-in: their phone apps keep working
+    for name in ("watch", "photos", "books", "audiobooks"):  # own sign-in: their phone apps keep working
         assert "import sso\n" not in sites[name] + "\n"
     music = sites["music"]
     api = music.index("route @api"), music.index("import sso_strip")

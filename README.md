@@ -185,7 +185,6 @@ checked against LLDAP and its setup steps against a stand-in, so check one membe
 admin sign-in in Jellyfin first. Check on the real hardware: the Docker image tags in `apps.env`
 (`jellyfin/jellyfin:12.4` especially) and that GPU transcoding shows in Jellyfin's dashboard.
 
-The `photos.webmart.one` name already points at Caddy, but has no site until Immich (step 3).
 
 ### GPU transcoding
 
@@ -200,6 +199,50 @@ Restart LXC 104 and run `apps-setup.sh` again. Then, in Jellyfin, Dashboard > Pl
 Transcoding: choose "Video Acceleration API (VAAPI)" (or Intel QuickSync) with device
 `/dev/dri/renderD128`. A film played at a lower quality should then show low CPU use in `top`.
 Without a GPU everything works; transcoding just uses the CPU.
+
+## Photos on LXC 105 (single sign-on, step 3)
+
+Immich (photos and videos) runs in Docker on its own LXC 105 (`IMMICH_ADDRESS`, default 10.20.0.51),
+behind Caddy on LXC 101 at `https://photos.webmart.one`. Members sign in with "Sign in with
+Authelia" on the web page and in Immich's phone app (enter the server address
+`https://photos.webmart.one`, then use the same button). Only members of `media_members` and
+`media_admin` get in; Authelia refuses everyone else. An Immich account is made on a member's first
+sign-in, and holds that member's own photos only. The local administrator (`ADMIN_EMAIL`, password in
+`/etc/immich/secrets/admin_password`) works without Authelia and signs in at
+`https://photos.webmart.one/auth/login?autoLaunch=0`. Its address deliberately ends in `.invalid`:
+Immich links a single-sign-on login to the account with the same address, so no real person may
+share it. `media_admin` members are ordinary Immich users; give them admin rights inside Immich if you want.
+
+1. **Proxmox:** create LXC 105 (Debian, **nesting** and **keyctl** on, about 4 GB RAM and 2 cores; more for big
+   libraries) with its own disk space for photos. The database must be on local disk.
+2. **Settings:** add `IMMICH_ADDRESS=10.20.0.51` to `sso.env` on LXC 101 and LXC 102 (`photos` is already
+   in `APP_HOSTS`). On LXC 102 run `sso/authelia-setup.sh` again: it adds the Immich sign-in client and keeps
+   every secret.
+3. **LXC 105, as root:** copy `immich/immich.env.example` to `/etc/immich/immich.env` and check it. Copy the
+   sign-in secrets across from the Proxmox host:
+
+        pct pull 102 /etc/authelia/secrets/oidc-clients.env /root/oidc-clients.env
+        pct push 105 /root/oidc-clients.env /etc/immich/oidc-clients.env --perms 400
+        rm /root/oidc-clients.env
+
+   Then run `bash immich/immich-setup.sh`. It installs Docker, pulls the pinned images (a wrong version
+   stops it before anything changes), starts Immich, creates the administrator and switches on the sign-in.
+   LXC 105 must use the router as its DNS server: Immich reads `https://auth.webmart.one` itself, and the
+   script stops with a hint if it cannot. Running it again is safe.
+4. **LXC 101:** apply the updated `Caddyfile-apps.snippet` (`sso/wildcard-cert.sh` again, then reload Caddy).
+5. **Portal (LXC 103):** set `IMMICH_URL=https://photos.webmart.one` for the member page and restart it.
+6. **Test:** on a phone, open the site as a member, then as an account in neither group (refused), then
+   sign in from the Immich app.
+
+Immich downloads its face and search models from the internet the first time it needs them (with the
+first uploads), so make those while the LTE link is up; after that it runs offline. The update check and the world map (which loads tiles from the internet) are switched off.
+Photos are stored in `UPLOAD_LOCATION`: back it up, and `DB_DATA_LOCATION` with it. Optionally let only LXC 101
+reach port 2283 on LXC 105 (Proxmox firewall); the router's access tiers already keep it from Wi-Fi guests.
+
+Not tested here: Immich itself (its images could not be run in this environment). The setup was
+checked against a stand-in for its API, the compose file with `docker compose config`, and the Authelia
+settings with `authelia validate-config`. Check on the real hardware: one member sign-in on the web, one in
+the phone app, the pinned versions in `immich.env`, and that the first photo upload shows up.
 
 ## Upgrading an existing install
 
@@ -240,8 +283,10 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `apps/apps-setup.sh`, `configure_apps.py` | LXC 104: installs Docker and the four apps, creates their admin accounts and sign-in settings |
 | `apps/docker-compose.yml`, `docker-compose.gpu.yml`, `apps.env.example` | The app stack (pinned versions), GPU addition, and its settings |
 | `apps/lldap-jellyfin-account.md` | The read-only LLDAP account Jellyfin needs |
-| `sso/Caddyfile-apps.snippet` | Template: the four app sites in Caddy on LXC 101 |
-| `tests/` | 150 tests, no network needed |
+| `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
+| `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
+| `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
+| `tests/` | 172 tests, no network needed |
 
 ## Addresses
 

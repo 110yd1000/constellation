@@ -8,6 +8,7 @@
 #   music       Navidrome. The web player is behind the sign-in check and Navidrome trusts the
 #               Remote-User header from this machine only; music apps use /rest with their own
 #               Navidrome password (set by the portal at approval).
+#   photos      Immich (LXC 105), through Authelia's OpenID Connect sign-in (its phone app too).
 #   books       Kavita, through Authelia's OpenID Connect sign-in.
 #   audiobooks  Audiobookshelf, through Authelia's OpenID Connect sign-in (its phone app too).
 # Identity headers sent by a client are removed on every site, so no app can be fooled by them.
@@ -31,6 +32,13 @@ https://music.@DOMAIN@ {
 		import sso
 		reverse_proxy @APPS_ADDRESS@:4533
 	}
+}
+
+https://photos.@DOMAIN@ {
+	import sso_tls
+	import sso_strip
+	header -Server
+	reverse_proxy @IMMICH_ADDRESS@:2283
 }
 
 https://books.@DOMAIN@ {
