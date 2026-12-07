@@ -53,6 +53,7 @@ class Settings:
     # HTTPS certificate for PUBLIC_URL (copied there by the certbot hook); admin pages warn before it expires
     cert_file: str = "/etc/caddy/certs/portal.crt"
     cert_warn_days: int = 21
+    protected_emails: list = field(default_factory=list)  # app admins' addresses: flagged at approval
     admin_nets: list = field(default_factory=list)  # required: ADMIN_NETS
     trusted_proxies: list = field(default_factory=list)  # required: TRUSTED_PROXIES
     # admin pages only through Caddy (HTTPS); the session cookie is HTTPS-only
@@ -145,6 +146,7 @@ def load() -> Settings:
         ca_file=_env("CA_FILE", d.ca_file),
         cert_file=_env("CERT_FILE", d.cert_file),
         cert_warn_days=int(_env("CERT_WARN_DAYS", str(d.cert_warn_days))),
+        protected_emails=[e.lower() for e in _list("PROTECTED_EMAILS")],
         admin_nets=[ipaddress.ip_network(n, strict=False) for n in _list("ADMIN_NETS")],
         trusted_proxies=[str(ipaddress.ip_address(p)) for p in _list("TRUSTED_PROXIES")],
         admin_via_proxy=_env("ADMIN_VIA_PROXY", "1") != "0",

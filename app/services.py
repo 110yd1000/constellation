@@ -97,6 +97,8 @@ def _approve_locked(sid: str, admin: str, internet: bool):
     if not r or r["status"] != "pending" or not r["password_enc"]:
         return "That request is not pending."
     u = r["username"]
+    if not sec.valid_email(r["email"]):  # requests made before reserved addresses were refused
+        return "That email address cannot be used (it is reserved). Reject this request."
     try:
         password = sec.decrypt(r["password_enc"])
         stage = r["stage"]
@@ -108,16 +110,20 @@ def _approve_locked(sid: str, admin: str, internet: bool):
         if stage < 2:
             directory.set_password(u, password)
             stage = _stage(sid, 2)
-        if stage < 3:
-            directory.add_to_group(u, "media_members")
-            if internet:
-                directory.add_to_group(u, "media_internet")
-            stage = _stage(sid, 3)
+        # Navidrome before the groups: the groups are what let a person into every app, so they come
+        # last and a half-finished approval never leaves someone with access. (Stage 3 was "groups
+        # added" before this order; old rows still finish correctly because adding is idempotent.)
         if stage < 4:
             directory.navidrome_create(u, password, r["email"])
             if config.S.navidrome_api_url:
                 _save_navidrome_password(u, password, suspended=False)
             stage = _stage(sid, 4)
+        if stage < 5:
+            have = directory.groups_of(u)
+            for g in ("media_members", "media_internet") if internet else ("media_members",):
+                if g not in have:
+                    directory.add_to_group(u, g)
+            stage = _stage(sid, 5)
     except Exception as e:  # keep the request pending and show the reason to the admin
         log.exception("approval of %s failed", u)
         with db.conn() as c:

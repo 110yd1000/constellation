@@ -118,6 +118,15 @@ def is_https(request: Request) -> bool:
     return peer in trusted_proxies() and proto == "https"
 
 
+WAITING = "Your sign-up is still waiting for an administrator to approve it."
+
+
+def signup_waiting(username: str) -> bool:
+    with db.conn() as c:
+        return c.execute("SELECT 1 FROM signups WHERE username=? AND status='pending'",
+                         (username,)).fetchone() is not None
+
+
 def pending_hint(username: str, password: str) -> str:
     """Tell a user whose sign-up is still waiting that this is why login fails.
     Only shown when the password matches the one in the request, so names cannot be probed."""
@@ -127,7 +136,7 @@ def pending_hint(username: str, password: str) -> str:
     if r and r["password_enc"]:
         try:
             if sec.eq(sec.decrypt(r["password_enc"]), password):
-                return "Your sign-up is still waiting for an administrator to approve it."
+                return WAITING
         except Exception:
             return ""
     return ""
@@ -292,9 +301,9 @@ def login(request: Request, username: str = Form(""), password: str = Form(""), 
     if is_suspended(u):  # whatever groups the account holds right now
         return render(request, "index.html", 403, mac=m, router_error=False,
                       error="This account is suspended. Ask the administrator.")
-    if tier is None:
+    if tier is None:  # a half-finished approval has the password but not the groups yet
         return render(request, "index.html", 403, mac=m, router_error=False,
-                      error="This account is not active yet.")
+                      error=WAITING if signup_waiting(u) else "This account is not active yet.")
     clear_fail(u, ip)
     token = issue_token(u, tier, m)
     with db.conn() as c:
@@ -694,6 +703,7 @@ def member_login(request: Request, username: str = Form(""), password: str = For
         return render(request, "member_login.html", 401, error="Wrong username or password.", signed_out=False)
     if is_suspended(u) or not ({"media_members", "media_admin"} & groups):
         error = ("This account is suspended. Ask the administrator." if is_suspended(u)
+                 else WAITING if signup_waiting(u)
                  else "This account does not have member access yet.")
         return render(request, "member_login.html", 403, error=error, signed_out=False)
     clear_fail(u, ip)
@@ -790,8 +800,9 @@ def admin_signups(request: Request):
     with db.conn() as c:
         pending = c.execute("SELECT * FROM signups WHERE status='pending' ORDER BY created_at").fetchall()
         done = c.execute("SELECT * FROM signups WHERE status!='pending' ORDER BY decided_at DESC LIMIT 20").fetchall()
+    flagged = {r["id"] for r in pending if r["email"].strip().lower() in config.S.protected_emails}
     return render(request, "admin_signups.html", admin=user, csrf=request.session["csrf"],
-                  pending=pending, done=done, msg=take_flash(request, "admin"))
+                  pending=pending, done=done, flagged=flagged, msg=take_flash(request, "admin"))
 
 
 @app.post("/admin/signups/{sid}/approve")

@@ -28,8 +28,15 @@ def valid_login_username(u: str) -> bool:
     return bool(LOGIN_USER_RE.match(u or ""))
 
 
+# Names that can never be a real person's mailbox. The Immich admin's default address ends in .invalid,
+# and Immich and Kavita link a single-sign-on login to the account with the same address, so nobody
+# may sign up with one of these.
+RESERVED_MAIL_TLDS = {"invalid", "local", "localhost", "lan", "test", "example", "internal", "home", "arpa"}
+
+
 def valid_email(e: str) -> bool:
-    return bool(EMAIL_RE.match(e or ""))
+    e = (e or "").strip()
+    return bool(EMAIL_RE.match(e)) and e.rsplit(".", 1)[-1].lower() not in RESERVED_MAIL_TLDS
 
 
 def valid_phone(p: str) -> bool:
