@@ -214,7 +214,7 @@ def test_approval_resumes_after_failure(client, monkeypatch):
     assert "group missing" in services.approve(sid, "root1", False)
     with db.conn() as c:
         row = c.execute("SELECT status, stage, error FROM signups").fetchone()
-    assert (row["status"], row["stage"]) == ("pending", 2) and "group missing" in row["error"]
+    assert (row["status"], row["stage"]) == ("pending", 4) and "group missing" in row["error"]  # groups last
     boom["on"] = False
     assert services.approve(sid, "root1", False) is None
     assert st["calls"] == ["create", "pw"]  # earlier steps were not repeated
@@ -225,7 +225,8 @@ def test_signup_validation(client, monkeypatch):
     base = {"username": "ok-user", "email": "n@x.io", "phone": "0771234567",
             "password": "a-long-password", "password2": "a-long-password"}
     for bad in ({"username": "admin"}, {"username": "guest-abc"}, {"username": "9bad"},
-                {"email": "nope"}, {"phone": "12"}, {"password": "short", "password2": "short"},
+                {"email": "nope"}, {"email": "admin@immich.invalid"}, {"email": "a@printer.lan"},
+                {"email": "a@host.LOCALHOST"}, {"phone": "12"}, {"password": "short", "password2": "short"},
                 {"password2": "different-pass"}):
         main.sec.LIMITER.hits.clear()
         r = client.post("/signup", data={**base, **bad})
@@ -1167,3 +1168,57 @@ def test_app_admins_and_missing_accounts_are_left_alone(monkeypatch):
     assert fa.kavita["roles"] == ["Pleb", "Login", "Download"] and fa.abs["isActive"] is True
     done, problems = appsessions.end_sessions("admin")
     assert any("Kavita" in p and "admin" in p for p in problems)
+
+
+def test_approval_gives_access_only_when_every_step_is_done(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch)
+    nd = {"fail": True}
+
+    def navidrome(u, p, e):
+        if nd["fail"]:
+            raise directory.DirectoryError("Navidrome unreachable")
+    monkeypatch.setattr(directory, "navidrome_create", navidrome)
+    form = {"username": "ola", "email": "ola@x.io", "phone": "0771234567",
+            "password": "ola-password-1", "password2": "ola-password-1"}
+    sid = client.post("/signup", data=form, follow_redirects=False).headers["location"].rsplit("/", 1)[1]
+    assert "Navidrome unreachable" in services.approve(sid, "root1", True)
+    assert st["groups"].get("ola") is None  # no group, so no access anywhere yet
+    r = client.post("/login", data={"username": "ola", "password": "ola-password-1", "mac": MAC})
+    assert r.status_code == 403 and "waiting for an administrator" in r.text
+    r = client.post("/member/login", data={"username": "ola", "password": "ola-password-1"})
+    assert r.status_code == 403 and "waiting for an administrator" in r.text
+    nd["fail"] = False
+    assert services.approve(sid, "root1", True) is None
+    assert st["groups"]["ola"] == ["media_members", "media_internet"] and st["calls"] == ["create", "pw"]
+    r = client.post("/login", data={"username": "ola", "password": "ola-password-1", "mac": MAC})
+    assert r.status_code == 200
+
+
+def test_approval_of_a_row_from_the_old_order_still_finishes(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch, {"vic": "vic-password-1"})
+    st["groups"]["vic"] = ["media_members"]  # old stage 3: groups added, Navidrome not yet
+    made = []
+    monkeypatch.setattr(directory, "navidrome_create", lambda u, p, e: made.append(u))
+    with db.conn() as c:
+        c.execute("INSERT INTO signups(id,username,email,phone,password_enc,stage,created_at) VALUES(?,?,?,?,?,?,?)",
+                  ("old1", "vic", "vic@x.io", "0771234567", main.sec.encrypt("vic-password-1"), 3, db.now()))
+    assert services.approve("old1", "root1", False) is None
+    assert made == ["vic"] and st["groups"]["vic"] == ["media_members"]  # no duplicate group
+
+
+def test_approval_refuses_a_reserved_email_and_the_page_flags_app_admin_emails(client, monkeypatch):
+    from app import services
+    st = fake_dir(monkeypatch)
+    monkeypatch.setattr(config.S, "protected_emails", ["boss@gmail.com"])
+    with db.conn() as c:
+        for sid, name, mail in (("r1", "eve", "admin@immich.invalid"), ("r2", "mal", "Boss@Gmail.com"),
+                                ("r3", "fine", "fine@x.io")):
+            c.execute("INSERT INTO signups(id,username,email,phone,password_enc,created_at) VALUES(?,?,?,?,?,?)",
+                      (sid, name, mail, "0771234567", main.sec.encrypt("long-password-1"), db.now()))
+    assert "reserved" in services.approve("r1", "root1", False) and "eve" not in st["users"]
+    csrf = _admin(client, st)
+    page = client.get("/admin/signups").text
+    assert page.count("Do not approve unless you know this person") == 1  # only mal (r1 has no flag, r3 is fine)
+    assert "mal" in page.split("Do not approve")[0].split("<div class=\"card\">")[-1]

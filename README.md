@@ -297,7 +297,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
 | `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
 | `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
-| `tests/` | 190 tests, no network needed |
+| `tests/` | 193 tests, no network needed |
 
 ## Addresses
 
@@ -362,6 +362,19 @@ is added to them by hand. A password reset that reaches LLDAP but not Navidrome 
 recorded in the audit log. Sign-up requests left pending for 30 days are rejected like an admin would
 reject them, which also removes the half-made LLDAP and Navidrome accounts; if that cleanup fails the
 request stays pending and is tried again at the next daily run.
+
+### Sign-up emails and the order of an approval
+
+Immich and Kavita link a single-sign-on login to the existing app account with the same email. So
+sign-up refuses addresses that can never be a real mailbox (`.invalid`, `.local`, `.lan`, `.localhost`,
+`.test`, `.example`, `.internal`, `.home`, `.arpa`), which includes the Immich admin's default
+`admin@immich.invalid`. For an admin address that looks real, list it in `PROTECTED_EMAILS`: the
+approval page then warns "Do not approve unless you know this person". LLDAP itself allows each
+address once, so two members cannot share one.
+
+Approving a request runs: LLDAP user, password, Navidrome account, and only then the groups that open
+every app. If a step fails, the request stays pending and the person is still locked out (their sign-in
+says their request is waiting); press Approve again to continue from where it stopped.
 
 ### Suspending also ends open app sessions
 
