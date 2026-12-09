@@ -23,7 +23,8 @@ Then, in this order:
    `/etc/portal/generated/hotspot-login.html` as `hotspot/login.html`, and add
    `/etc/portal/generated/Caddyfile-portal.snippet` to Caddy in LXC 101.
 6. Test: one guest login, one sign-up and approval, one admin disconnect, then the offline test.
-   Also check the two items under "Check on the real hardware".
+   Also check the items under "Check on the real hardware", and make the router settings under
+   "Router settings the script does not make" below.
 
 ## HTTPS for the login pages
 
@@ -67,8 +68,40 @@ After login, members land on their dashboard (see "Member portal" below) and gue
 `https://portal.webmart.one/welcome`, which confirms they are online and explains how to install
 the CA certificate from a real browser (the Wi-Fi sign-in window cannot install it).
 
+## Router settings the script does not make
+
+`mikrotik-hotspot.rsc` creates things with placeholder values the first time it runs and then keeps
+whatever you set, so set these once on the router right after the first import:
+
+- **RADIUS secret.** It must equal the secret for the router's address in FreeRADIUS's `clients.conf`
+  on LXC 102 (the same one your router used before, if you had one). On the router:
+  `/radius set [find comment="media portal"] secret="<the secret>"`. Until then nobody can log in.
+- **Router password for the portal.** The script creates the user `portal` with the password
+  `CHANGE-ME`. Change it: `/user set portal password="<new>"`, and put the same value in `ROUTER_PASS`
+  in `portal.env`. The user can only sign in from the portal's address.
+- **Certificate for the router's REST address.** `ROUTER_URL` is an https address, and the router's
+  `www-ssl` service needs a certificate, for example:
+  `/certificate add name=portal-api common-name=router.lan days-valid=3650 key-usage=tls-server` then
+  `/certificate sign portal-api` and `/ip service set www-ssl certificate=portal-api`. The script
+  limits `www-ssl` to the portal's address.
+- **Your admin laptop.** `ADMIN_NETS` opens the LAN to those addresses by address alone. Give the
+  admin laptop a fixed address and a bypass binding by its MAC
+  (`/ip hotspot ip-binding add mac-address=<mac> address=<ip> type=bypassed`), so another device
+  cannot use that address.
+- **Fasttrack.** The script accepts replies to Wi-Fi clients ahead of any fasttrack rule, so a kick,
+  logout or suspension also stops a stream that is already running. Verify it (see below).
+- Importing the script removes its old rules and then adds the new ones, which takes a moment. If it
+  stops with an error part-way, import it again before leaving the router.
+
 ## Check on the real hardware
 
+- **Streams stop on logout.** Play a video from Jellyfin on a phone, then suspend that person (or use
+  Disconnect). The video must stop within a minute or so. If it keeps playing, a fasttrack rule is
+  still taking the connection: `/ip firewall filter print where action=fasttrack-connection`, and
+  limit it with `src-address=!<HOTSPOT_NET> dst-address=!<HOTSPOT_NET>`.
+- **Before login.** From a phone that has not logged in, only the portal's pages open. Check that
+  the portal machine's other ports are not reachable (for example SSH, `nc -vz <portal> 22` from a
+  connected-but-not-logged-in laptop).
 - **Router login by link.** The handoff uses a GET request to the router's login page. If the router
   refuses it, set `HANDOFF_METHOD=post` in `portal.env` and restart the portal (phones then show a
   one-time "send anyway" warning).
@@ -297,7 +330,7 @@ guests land on the welcome page and members on the dashboard at the HTTPS name. 
 | `sso/Caddyfile-apps.snippet` | Template: the five app sites (including photos) in Caddy on LXC 101 |
 | `immich/immich-setup.sh`, `configure_immich.py` | LXC 105: installs Docker and Immich, creates its admin account and sign-in settings |
 | `immich/docker-compose.yml`, `immich.env.example` | The Immich stack (pinned versions) and its settings |
-| `tests/` | 193 tests, no network needed |
+| `tests/` | 199 tests, no network needed |
 
 ## Addresses
 

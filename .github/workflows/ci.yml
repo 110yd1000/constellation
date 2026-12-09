@@ -24,11 +24,13 @@ jobs:
       - name: Install test dependencies
         run: pip install -r requirements-dev.txt
       - name: Compile Python modules
-        run: python -m compileall -q app
+        run: python -m compileall -q app apps immich
       - name: Run test suite
         run: python -m pytest -q
       - name: Check shell scripts
         run: |
-          for f in deploy/*.sh apps/*.sh sso/*.sh; do
+          for f in deploy/*.sh apps/*.sh sso/*.sh immich/*.sh; do
             bash -n "$f"
           done
+      - name: Shellcheck (warnings and errors)
+        run: shellcheck -x -S warning deploy/*.sh apps/*.sh sso/*.sh immich/*.sh

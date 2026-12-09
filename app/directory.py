@@ -6,7 +6,7 @@ import ssl
 
 import httpx
 from ldap3 import Connection, Server
-from ldap3.core.exceptions import LDAPException, LDAPSocketOpenError, LDAPSocketReceiveError
+from ldap3.core.exceptions import LDAPException
 from ldap3.utils.conv import escape_filter_chars
 
 from . import config
@@ -34,7 +34,7 @@ def _service() -> Connection:
     try:
         if not c.bind():
             raise DirectoryError("portal service account could not bind to LLDAP")
-    except (LDAPSocketOpenError, LDAPSocketReceiveError) as e:
+    except LDAPException as e:
         raise DirectoryError(f"LLDAP unreachable: {e}") from e
     return c
 
@@ -42,8 +42,11 @@ def _service() -> Connection:
 def groups_of(username: str) -> set:
     c = _service()
     try:
-        c.search(f"ou=people,{config.S.ldap_base}", f"(uid={escape_filter_chars(username)})",
-                 attributes=["memberOf"])
+        try:
+            c.search(f"ou=people,{config.S.ldap_base}", f"(uid={escape_filter_chars(username)})",
+                     attributes=["memberOf"])
+        except LDAPException as e:
+            raise DirectoryError(f"LLDAP search failed: {e}") from e
         groups = set()
         for entry in c.entries:
             if "memberOf" in entry.entry_attributes:
@@ -59,8 +62,11 @@ def groups_of(username: str) -> set:
 def user_exists(username: str) -> bool:
     c = _service()
     try:
-        c.search(f"ou=people,{config.S.ldap_base}", f"(uid={escape_filter_chars(username)})",
-                 attributes=["uid"])
+        try:
+            c.search(f"ou=people,{config.S.ldap_base}", f"(uid={escape_filter_chars(username)})",
+                     attributes=["uid"])
+        except LDAPException as e:
+            raise DirectoryError(f"LLDAP search failed: {e}") from e
         return bool(c.entries)
     finally:
         c.unbind()
@@ -73,10 +79,8 @@ def authenticate(username: str, password: str):
     c = Connection(_server(), user=user_dn(username), password=password, receive_timeout=6)
     try:
         ok = c.bind()
-    except (LDAPSocketOpenError, LDAPSocketReceiveError) as e:
+    except LDAPException as e:  # a refused password returns False; an exception means LLDAP failed
         raise DirectoryError(f"LLDAP unreachable: {e}") from e
-    except LDAPException:
-        return None
     finally:
         try:
             c.unbind()
@@ -109,7 +113,10 @@ def _gql(query: str, variables: dict = None) -> dict:
         r.raise_for_status()
     except (httpx.HTTPError, KeyError, ValueError) as e:
         raise DirectoryError(f"LLDAP request failed: {e}") from e
-    data = r.json()
+    try:
+        data = r.json()
+    except ValueError as e:
+        raise DirectoryError(f"LLDAP answered with something that is not JSON: {e}") from e
     if data.get("errors"):
         raise DirectoryError("LLDAP: " + str(data["errors"][0].get("message")))
     return data["data"]
