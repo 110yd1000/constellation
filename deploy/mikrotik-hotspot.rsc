@@ -40,7 +40,10 @@
 
 # 3. Before login, clients may reach only the portal (HTTP and HTTPS login, sign-up and /ca pages).
 /ip hotspot walled-garden ip remove [find where comment="media portal"]
-/ip hotspot walled-garden ip add dst-address=$portal action=accept comment="media portal"
+#    Only the web ports: a rule without ports would let anyone on the open Wi-Fi reach SSH and every
+#    other service on the portal's machine before logging in.
+/ip hotspot walled-garden ip add dst-address=$portal protocol=tcp dst-port=80 action=accept comment="media portal"
+/ip hotspot walled-garden ip add dst-address=$portal protocol=tcp dst-port=443 action=accept comment="media portal"
 #    The portal's public HTTPS name answers with its LAN address here, so phones reach it before login.
 /ip dns static remove [find where comment="media portal"]
 :if ([:len $publicHost] > 0) do={ /ip dns static add name=$publicHost address=$portal comment="media portal" }
@@ -54,8 +57,9 @@
 } else={
     /user set [find name=portal] group=portal-kick address=($portal . "/32")
 }
-/ip service set www-ssl disabled=no
-# ROUTER_URL=https://10.20.0.1 (use the router's LAN address)
+/ip service set www-ssl disabled=no address=($portal . "/32")
+# ROUTER_URL=https://10.20.0.1 (use the router's LAN address). www-ssl needs a certificate, see the
+# README ("Router settings the script does not make").
 
 # 5. Upload the generated hotspot-login.html to the router as hotspot/login.html (Files menu, or ftp/scp).
 #    It sends unauthenticated clients to the portal with their MAC address.
@@ -100,6 +104,11 @@
 /ip firewall filter add chain=media-tiers action=drop comment="media tiers: everything else from the Wi-Fi"
 :local first [/ip firewall filter find where dynamic=no and !(comment~"^media tiers")]
 :if ([:len $first] > 0) do={
+    # Replies to the Wi-Fi clients are accepted here, ahead of any fasttrack rule. Fasttrack marks a
+    # connection when it sees its first reply and from then on skips the whole firewall, so a kick,
+    # a logout or a suspension would not stop a stream that is already running.
+    /ip firewall filter add chain=forward dst-address=$hotspotNet connection-state=established,related \
+        action=accept comment="media tiers: replies to Wi-Fi clients" place-before=[:pick $first 0]
     /ip firewall filter add chain=forward src-address=$hotspotNet action=jump jump-target=media-tiers \
         comment="media tiers: Wi-Fi clients" place-before=[:pick $first 0]
 } else={

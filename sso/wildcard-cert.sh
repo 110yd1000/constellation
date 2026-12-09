@@ -13,7 +13,6 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${DESTROOT:-}"
 ENVFILE="${1:-$ROOT/etc/caddy/sso.env}"
-CERT_DIR="$ROOT/etc/caddy/certs"
 SNIPPET="$ROOT/etc/caddy/sso/Caddyfile-sso.snippet"
 APPS_SNIPPET="$ROOT/etc/caddy/sso/Caddyfile-apps.snippet"
 CADDYFILE="$ROOT/etc/caddy/Caddyfile"

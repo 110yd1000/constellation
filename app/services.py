@@ -173,7 +173,7 @@ def expire_signups(now: int) -> None:
     (and Navidrome) account that a stalled approval left behind. If that cannot be done now, the
     request stays pending and is tried again at the next run."""
     with db.conn() as c:
-        old = [r["id"] for r in c.execute("SELECT id FROM signups WHERE status='pending' AND created_at < ?",
+        old = [r["id"] for r in c.execute("SELECT id FROM signups WHERE status='pending' AND stage < 5 AND created_at < ?",
                                           (now - 30 * 86400,))]
     for sid in old:
         problem = reject(sid, "system", "expired")

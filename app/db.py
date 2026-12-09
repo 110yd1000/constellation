@@ -111,5 +111,5 @@ def init() -> None:
 def audit(c, actor: str, action: str, target: str = "", detail: str = "") -> None:
     c.execute(
         "INSERT INTO audit_log(ts, actor, action, target, detail) VALUES(?,?,?,?,?)",
-        (now(), actor, action, target, detail[:500]),
+        (now(), actor[:100], action[:60], target[:100], detail[:500]),
     )

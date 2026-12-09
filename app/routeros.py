@@ -21,10 +21,13 @@ def kick(username: str, mac: str = "") -> int:
                           verify=False, timeout=5) as c:  # self-signed cert, server LAN only
             r = c.get("/rest/ip/hotspot/active")
             r.raise_for_status()
-            for e in r.json():
+            entries = r.json()
+            if not isinstance(entries, list):
+                raise RouterError(f"unexpected answer from the router: {str(entries)[:100]}")
+            for e in entries:
                 if e.get("user") == username and (not mac or norm_mac(e.get("mac-address", "")) == norm_mac(mac)):
                     c.delete(f"/rest/ip/hotspot/active/{e['.id']}").raise_for_status()
                     removed += 1
-    except (httpx.HTTPError, ValueError, KeyError) as e:
+    except (httpx.HTTPError, ValueError, KeyError, AttributeError, TypeError) as e:
         raise RouterError(f"router request failed: {e}") from e
     return removed

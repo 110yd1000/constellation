@@ -1,7 +1,5 @@
 import base64
-import os
 import re
-import tempfile
 
 # Test settings are set in conftest.py, before any app module is imported.
 
@@ -791,7 +789,6 @@ def test_guest_welcome_shows_the_guest_sign_in_only_when_set(client, monkeypatch
 
 
 def test_app_domain_fills_blank_links_and_hand_set_ones_win(monkeypatch):
-    import importlib
     for k in ("JELLYFIN_URL", "NAVIDROME_URL", "AUDIOBOOKSHELF_URL", "KAVITA_URL", "IMMICH_URL",
               "GUEST_JELLYFIN_URL", "NEXTCLOUD_URL", "NAVIDROME_API_URL"):
         monkeypatch.delenv(k, raising=False)
@@ -1136,7 +1133,8 @@ def test_one_app_being_down_does_not_stop_the_suspension_and_can_be_retried(clie
     # restore fails for one app: the person stays suspended and the button can be pressed again
     fa.down.add("ab")
     page = client.post("/admin/users/gus/unsuspend", data={"csrf": csrf}).text
-    assert "press Restore access again" in page and "Audiobookshelf" in page
+    assert "Press Restore access again" in page and "Audiobookshelf" in page
+    assert st["groups"]["gus"] == []  # nothing was restored while an app could not be re-enabled
     with db.conn() as c:
         assert c.execute("SELECT 1 FROM suspensions WHERE username='gus'").fetchone() is not None
     client.test_ip = "10.20.1.50"
@@ -1218,7 +1216,96 @@ def test_approval_refuses_a_reserved_email_and_the_page_flags_app_admin_emails(c
             c.execute("INSERT INTO signups(id,username,email,phone,password_enc,created_at) VALUES(?,?,?,?,?,?)",
                       (sid, name, mail, "0771234567", main.sec.encrypt("long-password-1"), db.now()))
     assert "reserved" in services.approve("r1", "root1", False) and "eve" not in st["users"]
-    csrf = _admin(client, st)
+    _admin(client, st)
     page = client.get("/admin/signups").text
     assert page.count("Do not approve unless you know this person") == 1  # only mal (r1 has no flag, r3 is fine)
     assert "mal" in page.split("Do not approve")[0].split("<div class=\"card\">")[-1]
+
+
+# ---- pre-deployment hardening
+
+def test_ldap_failures_are_directory_errors_not_wrong_passwords(client, monkeypatch):
+    from ldap3.core.exceptions import LDAPSocketSendError
+
+    class Boom:
+        def __init__(self, *a, **k):
+            pass
+
+        def bind(self):
+            raise LDAPSocketSendError("reset")
+
+        def unbind(self):
+            pass
+    monkeypatch.setattr(directory, "Connection", Boom)
+    with pytest.raises(directory.DirectoryError):
+        directory.authenticate("bob", "whatever-password")
+    with pytest.raises(directory.DirectoryError):
+        directory.groups_of("bob")
+    r = client.post("/login", data={"username": "bob", "password": "whatever-password", "mac": MAC})
+    assert r.status_code == 503
+    with db.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM audit_log WHERE action='login-failed'").fetchone()[0] == 0
+
+
+def test_unauthenticated_input_cannot_bloat_the_audit_log(client, monkeypatch):
+    fake_dir(monkeypatch)
+    client.post("/login", data={"username": "x" * 5000, "password": "p", "mac": MAC})
+    with db.conn() as c:
+        longest = c.execute("SELECT MAX(LENGTH(target)) FROM audit_log").fetchone()[0]
+    assert longest <= 64
+
+
+def test_a_reused_accounting_id_after_a_router_reboot_is_a_new_session(client, monkeypatch):
+    monkeypatch.setattr(db, "now", lambda: CLOCK2["t"])
+    CLOCK2["t"] = 1_900_000_000
+
+    def acct(status, ip="10.20.1.50"):
+        body = {"Acct-Status-Type": {"value": [status]}, "Acct-Session-Id": {"value": ["81a00001"]},
+                "User-Name": {"value": ["sam"]}, "Calling-Station-Id": {"value": [MAC.replace(":", "-")]}}
+        if ip:
+            body["Framed-IP-Address"] = {"value": [ip]}
+        client.test_ip = "10.20.0.21"
+        r = client.post("/internal/radius/accounting", json=body, headers=BASIC)
+        assert r.status_code == 200
+    acct("Start")
+    CLOCK2["t"] += 60
+    acct("Stop")
+    CLOCK2["t"] += 3600
+    acct("Start", "10.20.1.77")  # after the reboot the router counts from the same number again
+    CLOCK2["t"] += 300
+    acct("Interim-Update", ip="")  # an interim without an address keeps the known one
+    with db.conn() as c:
+        row = c.execute("SELECT ip, stop_at FROM sessions WHERE acct_session_id='81a00001'").fetchone()
+    assert row["stop_at"] is None and row["ip"] == "10.20.1.77"
+
+
+CLOCK2 = {"t": 0}
+
+
+def test_router_answers_that_are_not_a_list_are_router_errors(monkeypatch):
+    monkeypatch.setattr(config.S, "router_url", "http://r")
+    monkeypatch.setattr(config.S, "router_pass", "x")
+    real = httpx.Client
+    monkeypatch.setattr(routeros.httpx, "Client", lambda **k: real(
+        base_url=k["base_url"], transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"error": 1}))))
+    with pytest.raises(routeros.RouterError):
+        routeros.kick("sam")
+
+
+def test_deleting_a_user_also_signs_them_out_of_the_apps(client, monkeypatch):
+    fa = _fake_apps(monkeypatch)
+    st = fake_dir(monkeypatch, {"gus": "guspassword12"})
+    st["groups"]["gus"] = ["media_members"]
+    csrf = _admin(client, st)
+    monkeypatch.setattr(routeros, "kick", lambda u, m="": 0)
+    page = client.post("/admin/users/gus/delete", data={"csrf": csrf}).text
+    assert "gus" not in st["users"] and "Signed out of Jellyfin, Kavita, Audiobookshelf" in page
+    assert fa.deleted == ["tv", "phone"] and fa.abs["isActive"] is False
+
+
+def test_expiry_leaves_a_request_whose_approval_had_finished(client, monkeypatch):
+    from app import services
+    fake_dir(monkeypatch, {"done": "pw-pw-pw-pw"})
+    _old_signup("fin", "done", 5)
+    services.purge()
+    assert _status("fin")["status"] == "pending"

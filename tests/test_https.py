@@ -3,7 +3,6 @@ import re
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app import config, db, main
 from test_flow import MAC, client, fake_dir, radius  # noqa: F401 (client is a fixture)

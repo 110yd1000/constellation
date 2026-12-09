@@ -273,7 +273,7 @@ def index(request: Request, mac: str = "", err: str = ""):
 
 @app.post("/login")
 def login(request: Request, username: str = Form(""), password: str = Form(""), mac: str = Form("")):
-    ip, m, u = ip_of(request), sec.norm_mac(mac), username.strip().lower()
+    ip, m, u = ip_of(request), sec.norm_mac(mac), username.strip().lower()[:64]
     if not m:
         return notice(request, "Open a website first",
                       "Disconnect and reconnect to the Wi-Fi, then open any http:// website "
@@ -494,6 +494,11 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
     event_time = t - delay
     with db.conn() as c:
         existing = c.execute("SELECT * FROM sessions WHERE acct_session_id=?", (sid,)).fetchone()
+        if (existing and status == "Start" and existing["stop_at"] is not None
+                and event_time > existing["stop_at"]):
+            # The router numbers sessions again from a low value after a reboot.
+            c.execute("DELETE FROM sessions WHERE acct_session_id=?", (sid,))
+            existing = None
         if existing:
             # A Stop is terminal, even if its Acct-Delay-Time makes it older than the last Interim.
             if existing["stop_at"] is not None:
@@ -525,7 +530,7 @@ def radius_accounting(body: dict = Body(...), _: None = Depends(radius_guard)):
                     (event_time, bin_, bout, sid))
             else:
                 c.execute(
-                    "UPDATE sessions SET bytes_in=?, bytes_out=?, updated_at=?, ip=?, "
+                    "UPDATE sessions SET bytes_in=?, bytes_out=?, updated_at=?, ip=COALESCE(NULLIF(?, ''), ip), "
                     "stop_at=CASE WHEN ?='Stop' THEN ? ELSE stop_at END "
                     "WHERE acct_session_id=? AND stop_at IS NULL AND updated_at<=?",
                     (bin_, bout, event_time, ip, status, stop_time, sid, event_time))
@@ -685,7 +690,7 @@ def member_login_form(request: Request, out: str = ""):
 def member_login(request: Request, username: str = Form(""), password: str = Form("")):
     if config.S.admin_via_proxy and not is_https(request):
         return member_notice(request, "HTTPS required", "Open the member portal through its HTTPS address.", 403)
-    ip, u = ip_of(request), username.strip().lower()
+    ip, u = ip_of(request), username.strip().lower()[:64]
     if not sec.LIMITER.allow(f"memberlogin:{ip}", 20, 60):
         return member_notice(request, "Too many attempts", "Wait a minute, then try again.", 429)
     if locked(u, ip):
@@ -765,7 +770,7 @@ def admin_login_form(request: Request):
 def admin_login(request: Request, username: str = Form(""), password: str = Form("")):
     if not admin_ip_ok(request):
         return notice(request, "Not allowed", "Admin pages open only from an administrator device.", 403)
-    u = username.strip().lower()
+    u = username.strip().lower()[:64]
     if not sec.LIMITER.allow(f"adminlogin:{ip_of(request)}", 10, 300) or locked(u, ip_of(request)):
         return admin_notice(request, "Too many attempts", "Wait 5 minutes.", 429)
     try:
@@ -967,16 +972,16 @@ def admin_unsuspend(request: Request, name: str, csrf: str = Form("")):
             row = c.execute("SELECT prev_groups FROM suspensions WHERE username=?", (n,)).fetchone()
         if not row:
             return "That user is not suspended."
+        _, problems = appsessions.allow_again(n)
+        if problems:  # nothing else is restored, so they stay fully suspended and Restore can be pressed again
+            return (f"{'; '.join(problems)} could not be re-enabled, so nothing was restored yet. "
+                    "Press Restore access again once it is reachable.")
         current = directory.groups_of(n)
         for g in row["prev_groups"].split(","):
             if g in MEDIA_GROUPS and g != "media_admin" and g not in current:
                 directory.add_to_group(n, g)
         # Restore the user's saved credential only after LLDAP groups are restored.
         note = services.restore_navidrome(n)
-        _, problems = appsessions.allow_again(n)
-        if problems:  # stay suspended (and so refused at sign-in) so that Restore can be pressed again
-            return (f"Groups restored, but {'; '.join(problems)} could not be re-enabled. "
-                    "They stay suspended: press Restore access again once it is reachable." + note)
         with db.conn() as c:
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "unsuspend", n, row["prev_groups"])
@@ -1006,6 +1011,7 @@ def admin_audit(request: Request, who: str = "", action: str = ""):
 @app.post("/admin/users/{name}/delete")
 def admin_delete(request: Request, name: str, csrf: str = Form("")):
     def run(admin, n):
+        done, problems = appsessions.end_sessions(n)
         directory.navidrome_delete(n)
         directory.delete_user(n)
         with db.conn() as c:
@@ -1013,7 +1019,10 @@ def admin_delete(request: Request, name: str, csrf: str = Form("")):
             c.execute("DELETE FROM signups WHERE username=?", (n,))
             c.execute("DELETE FROM suspensions WHERE username=?", (n,))
             db.audit(c, admin, "user-deleted", n)
-        return "User deleted from LLDAP and Navidrome." + _disconnect(admin, n)
+        apps = (f" Signed out of {', '.join(done)}." if done else "") + (
+            f" NOT signed out of {'; '.join(problems)}: their open sessions there last until they expire."
+            if problems else "")
+        return "User deleted from LLDAP and Navidrome." + apps + _disconnect(admin, n)
     return _user_action(request, name, csrf, run)
 
 

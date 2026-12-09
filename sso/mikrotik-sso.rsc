@@ -5,7 +5,7 @@
 :local proxy "@PROXY_ADDRESS@"
 :foreach h in={@HOST_LIST@} do={
     :local n ($h . ".@DOMAIN@")
-    /ip dns static remove [find name=$n]
+    /ip dns static remove [find where name=$n and comment="media sso"]
     /ip dns static add name=$n address=$proxy comment="media sso"
 }
 :put "media sso: names under @DOMAIN@ now point at $proxy"

@@ -45,7 +45,7 @@ fi
 
 ENVFILE="$ETC/portal.env"
 if [ ! -f "$ENVFILE" ]; then
-    cp "$SRC/deploy/portal.env.example" "$ENVFILE"
+    (umask 077; cp "$SRC/deploy/portal.env.example" "$ENVFILE")
     SESSION="$(openssl rand -hex 32)"
     RADIUS="$(openssl rand -hex 24)"
     FERNET="$("$APP/venv/bin/python" -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"

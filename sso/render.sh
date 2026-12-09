@@ -33,7 +33,8 @@ LDAP_URL="$(val LDAP_URL)";           [[ "$LDAP_URL" =~ ^ldaps?://[A-Za-z0-9.-]+
 LDAP_BASE="$(val LDAP_BASE)";         [[ "$LDAP_BASE" =~ ^dc=[a-z0-9-]+(,dc=[a-z0-9-]+)*$ ]] || fail LDAP_BASE "must look like dc=media,dc=lan (got '$LDAP_BASE')."
 LDAP_USER="$(val LDAP_USER)";         [[ "$LDAP_USER" =~ ^[a-z0-9_.-]+$ ]] || fail LDAP_USER "must be an LLDAP user name (got '$LDAP_USER')."
 PORTAL_URL="$(val PORTAL_URL)";       [[ "$PORTAL_URL" =~ ^https://[a-z0-9.-]+(/[A-Za-z0-9/_.-]*)?$ ]] || fail PORTAL_URL "must be an https:// address (got '$PORTAL_URL')."
-[[ "${PORTAL_URL#https://}" == *".$DOMAIN"* ]] || fail PORTAL_URL "must be under $DOMAIN, where the sign-in cookie applies (got '$PORTAL_URL')."
+PORTAL_HOST="${PORTAL_URL#https://}"; PORTAL_HOST="${PORTAL_HOST%%/*}"
+[[ "$PORTAL_HOST" == *".$DOMAIN" ]] || fail PORTAL_URL "must be under $DOMAIN, where the sign-in cookie applies (got '$PORTAL_URL')."
 for name in SESSION_EXPIRATION SESSION_INACTIVITY REMEMBER_ME; do
     v="$(val "$name")"
     [[ "$v" =~ ^[0-9]+[smhdwMy]$ ]] || fail "$name" "must be a duration such as 12h or 1M (got '$v')."
@@ -43,6 +44,7 @@ HOSTS="$(val APP_HOSTS)"
 HOST_LIST=""
 for h in $HOSTS; do
     [[ "$h" =~ ^[a-z0-9-]+$ ]] || fail APP_HOSTS "must list plain names such as auth watch music (got '$h')."
+    [ "$h" != portal ] || fail APP_HOSTS "must not list portal: the portal's own name is set by mikrotik-hotspot.rsc and points at LXC 103, not Caddy."
     HOST_LIST="${HOST_LIST:+$HOST_LIST;}\"$h\""
 done
 for need in auth watch music photos books audiobooks; do
